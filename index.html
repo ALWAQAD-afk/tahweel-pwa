@@ -1,0 +1,1015 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="تحويل ملفات PDF والصور إلى DOCX أو TXT عبر GitHub Actions.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="مُفرِّغ الكتب">
+  <title>مُفرِّغ الكتب - تحويل</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f172a'/%3E%3Cpath d='M18 15h20a8 8 0 0 1 8 8v26H26a8 8 0 0 1-8-8z' fill='none' stroke='%2338bdf8' stroke-width='4' stroke-linejoin='round'/%3E%3Cpath d='M26 15v34' stroke='%2338bdf8' stroke-width='4'/%3E%3Cpath d='M34 25h6M34 33h6M34 41h4' stroke='%2334d399' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #16223c;
+      --card-2: #1b2a48;
+      --line: #26365a;
+      --text: #e7eefc;
+      --muted: #93a4c4;
+      --accent: #38bdf8;
+      --accent-2: #0ea5e9;
+      --success: #34d399;
+      --danger: #fb7185;
+      --radius: 18px;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body { margin: 0; padding: 0; }
+
+    body {
+      min-height: 100vh;
+      min-height: 100dvh;
+      background:
+        radial-gradient(900px 500px at 100% -10%, rgba(56, 189, 248, .14), transparent 60%),
+        radial-gradient(700px 420px at 0% 110%, rgba(52, 211, 153, .10), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", "Noto Kufi Arabic", "Noto Naskh Arabic", Tahoma, Arial, sans-serif;
+      line-height: 1.7;
+      -webkit-font-smoothing: antialiased;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    [hidden] { display: none !important; }
+
+    .wrap {
+      width: 100%;
+      max-width: 680px;
+      margin: 0 auto;
+      padding: 24px 16px calc(28px + env(safe-area-inset-bottom));
+    }
+
+    .hero {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 22px;
+    }
+
+    .logo {
+      flex: 0 0 auto;
+      width: 54px;
+      height: 54px;
+      display: grid;
+      place-items: center;
+      border-radius: 16px;
+      color: var(--accent);
+      background: linear-gradient(145deg, rgba(56, 189, 248, .18), rgba(52, 211, 153, .08));
+      border: 1px solid rgba(56, 189, 248, .28);
+      box-shadow: 0 10px 30px rgba(2, 8, 23, .45);
+    }
+
+    .logo svg { width: 30px; height: 30px; }
+
+    .hero h1 {
+      margin: 0;
+      font-size: 1.55rem;
+      line-height: 1.3;
+      letter-spacing: -.2px;
+    }
+
+    .hero p {
+      margin: 2px 0 0;
+      color: var(--muted);
+      font-size: .86rem;
+    }
+
+    .card {
+      background: linear-gradient(180deg, rgba(27, 42, 72, .72), rgba(22, 34, 60, .92));
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 18px;
+      margin-bottom: 16px;
+      box-shadow: 0 16px 40px rgba(2, 8, 23, .35);
+    }
+
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 1rem;
+      font-weight: 700;
+    }
+
+    /* ---------- الإعدادات ---------- */
+
+    .settings { padding: 0; overflow: hidden; }
+
+    .settings summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 18px;
+      cursor: pointer;
+      list-style: none;
+      user-select: none;
+    }
+
+    .settings summary::-webkit-details-marker { display: none; }
+
+    .summary-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: .95rem;
+    }
+
+    .summary-title svg { width: 19px; height: 19px; color: var(--muted); }
+
+    .chev {
+      width: 20px;
+      height: 20px;
+      color: var(--muted);
+      transition: transform .2s ease;
+    }
+
+    .settings[open] .chev { transform: rotate(180deg); }
+
+    .settings summary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
+
+    .settings-body {
+      padding: 0 18px 18px;
+      border-top: 1px solid var(--line);
+      padding-top: 16px;
+    }
+
+    .field { display: grid; gap: 6px; margin-top: 14px; }
+
+    .field > span {
+      font-size: .82rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    input[type="text"],
+    input[type="password"],
+    select {
+      width: 100%;
+      min-height: 48px;
+      padding: 11px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      background: #0d1729;
+      color: var(--text);
+      font: inherit;
+      font-size: .92rem;
+      outline: none;
+      transition: border-color .2s, box-shadow .2s;
+    }
+
+    input:focus, select:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, .16);
+    }
+
+    input::placeholder { color: #5c6f92; }
+
+    select {
+      appearance: none;
+      -webkit-appearance: none;
+      padding-left: 42px;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2393a4c4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: left 14px center;
+      background-size: 18px;
+    }
+
+    .token-row { display: flex; gap: 8px; align-items: stretch; }
+    .token-row input { flex: 1; min-width: 0; }
+
+    .token-row .ghost {
+      flex: 0 0 auto;
+      width: auto;
+      margin: 0;
+      min-height: 48px;
+      padding: 0 14px;
+      font-size: .82rem;
+    }
+
+    .row-between {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-top: 14px;
+    }
+
+    .hint {
+      flex: 1;
+      margin: 0;
+      color: var(--muted);
+      font-size: .76rem;
+      line-height: 1.6;
+    }
+
+    .saved {
+      margin: 8px 0 0;
+      min-height: 1.2em;
+      font-size: .78rem;
+      color: var(--success);
+      opacity: 0;
+      transition: opacity .2s;
+    }
+
+    .saved.show { opacity: 1; }
+
+    /* ---------- اختيار الملف ---------- */
+
+    .drop {
+      display: grid;
+      place-items: center;
+      gap: 5px;
+      padding: 22px 16px;
+      border: 1.5px dashed #33466f;
+      border-radius: 14px;
+      background: #0d1729;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color .2s, background .2s;
+    }
+
+    .drop:hover,
+    .drop:focus-visible {
+      border-color: var(--accent);
+      background: #0e1b31;
+      outline: none;
+    }
+
+    .drop.has-file {
+      border-color: rgba(52, 211, 153, .6);
+      background: rgba(52, 211, 153, .06);
+    }
+
+    .drop svg {
+      width: 34px;
+      height: 34px;
+      color: var(--accent);
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.6;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .drop.has-file svg { color: var(--success); }
+
+    .drop-title {
+      font-weight: 700;
+      font-size: .95rem;
+      overflow-wrap: anywhere;
+    }
+
+    .drop-sub {
+      color: var(--muted);
+      font-size: .78rem;
+      direction: ltr;
+    }
+
+    /* ---------- الأزرار ---------- */
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 48px;
+      padding: 0 18px;
+      border: 1px solid transparent;
+      border-radius: 12px;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+      transition: filter .2s, background .2s, border-color .2s, opacity .2s;
+    }
+
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+
+    .btn.primary {
+      width: 100%;
+      margin-top: 16px;
+      color: #062033;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      box-shadow: 0 10px 26px rgba(56, 189, 248, .18);
+    }
+
+    .btn.primary:hover:not(:disabled) { filter: brightness(1.07); }
+
+    .btn.ghost {
+      width: 100%;
+      margin-top: 10px;
+      color: var(--text);
+      background: transparent;
+      border-color: var(--line);
+    }
+
+    .btn.ghost:hover:not(:disabled) { border-color: #3b4f78; }
+
+    .btn.small {
+      width: auto;
+      min-height: 40px;
+      margin: 0;
+      padding: 0 14px;
+      font-size: .86rem;
+    }
+
+    .spinner {
+      width: 16px;
+      height: 16px;
+      border: 2px solid rgba(6, 32, 51, .3);
+      border-top-color: #062033;
+      border-radius: 50%;
+      animation: spin .8s linear infinite;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ---------- الحالة والخطوات ---------- */
+
+    .steps {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      margin: 0 0 12px;
+      padding: 0;
+      list-style: none;
+    }
+
+    .steps li {
+      position: relative;
+      padding-top: 22px;
+      text-align: center;
+      font-size: .71rem;
+      color: var(--muted);
+      transition: color .2s;
+    }
+
+    .steps li::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      right: 50%;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #243354;
+      border: 2px solid #33466f;
+      transform: translateX(50%);
+      transition: background .2s, border-color .2s, box-shadow .2s;
+    }
+
+    .steps li.done { color: #c6d4ec; }
+    .steps li.done::before {
+      background: var(--success);
+      border-color: var(--success);
+    }
+
+    .steps li.active { color: var(--text); }
+    .steps li.active::before {
+      background: var(--accent);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 4px rgba(56, 189, 248, .18);
+    }
+
+    .status {
+      margin-top: 18px;
+      padding: 14px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: #0c1628;
+    }
+
+    .status-text {
+      margin: 0;
+      min-height: 1.6em;
+      font-size: .88rem;
+      color: var(--muted);
+      overflow-wrap: anywhere;
+    }
+
+    .status-text.error { color: #fda4af; }
+    .status-text.ok { color: #6ee7b7; }
+
+    /* ---------- النتائج ---------- */
+
+    .results {
+      margin-top: 18px;
+      padding-top: 16px;
+      border-top: 1px solid var(--line);
+    }
+
+    .results h3 {
+      margin: 0 0 10px;
+      font-size: .98rem;
+    }
+
+    .results-list { display: grid; gap: 10px; }
+
+    .result-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      background: var(--card-2);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+    }
+
+    .result-info {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .ext {
+      flex: 0 0 auto;
+      display: grid;
+      place-items: center;
+      width: 44px;
+      height: 44px;
+      border-radius: 10px;
+      background: rgba(56, 189, 248, .12);
+      color: #7dd3fc;
+      font-size: .68rem;
+      font-weight: 800;
+      direction: ltr;
+    }
+
+    .result-meta { display: grid; min-width: 0; }
+    .result-meta strong {
+      font-size: .85rem;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+    .result-meta small { color: var(--muted); font-size: .74rem; }
+
+    footer {
+      margin: 22px 0 0;
+      text-align: center;
+      color: #6b7d9f;
+      font-size: .74rem;
+      line-height: 1.8;
+    }
+
+    @media (max-width: 400px) {
+      .wrap { padding-left: 12px; padding-right: 12px; }
+      .hero h1 { font-size: 1.35rem; }
+      .card { padding: 16px; }
+      .settings { padding: 0; }
+      .steps li { font-size: .65rem; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      * { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header class="hero">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 48 48">
+          <path d="M10 8h18a6 6 0 0 1 6 6v26H16a6 6 0 0 1-6-6z" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+          <path d="M16 8v32" stroke="currentColor" stroke-width="3"/>
+          <path d="M23 17h6M23 24h6M23 31h4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" opacity=".65"/>
+        </svg>
+      </div>
+      <div>
+        <h1>مُفرِّغ الكتب</h1>
+        <p>تحويل PDF والصور إلى DOCX أو TXT عبر GitHub Actions</p>
+      </div>
+    </header>
+
+    <details class="card settings" id="settings">
+      <summary>
+        <span class="summary-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+          إعدادات الاتصال
+        </span>
+        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m6 9 6 6 6-6"/>
+        </svg>
+      </summary>
+
+      <div class="settings-body">
+        <label class="field">
+          <span>المستودع</span>
+          <input id="repo" type="text" dir="ltr" placeholder="username/repo" autocomplete="off" spellcheck="false" inputmode="url">
+        </label>
+
+        <label class="field">
+          <span>GitHub PAT Token</span>
+          <div class="token-row">
+            <input id="token" type="password" dir="ltr" placeholder="github_pat_..." autocomplete="off" spellcheck="false">
+            <button type="button" class="btn ghost" id="toggleToken" aria-label="إظهار التوكن">إظهار</button>
+          </div>
+        </label>
+
+        <div class="row-between">
+          <p class="hint">يُحفظ في هذا المتصفح فقط (localStorage). استخدم Fine-grained PAT بصلاحيات محدودة.</p>
+          <button type="button" class="btn primary small" id="saveSettings">حفظ</button>
+        </div>
+        <p class="saved" id="savedMsg" role="status"></p>
+      </div>
+    </details>
+
+    <section class="card">
+      <h2>الملف والتحويل</h2>
+
+      <label class="drop" id="drop" for="file" role="button" tabindex="0">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M14 3v5h5"/>
+          <path d="M19 8v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7z"/>
+          <path d="M9 13h6M9 17h4"/>
+        </svg>
+        <span class="drop-title" id="fileName">اختر ملف PDF أو صورة</span>
+        <span class="drop-sub" id="fileMeta">PDF · PNG · JPG · JPEG</span>
+        <input id="file" type="file" accept=".pdf,.png,.jpg,.jpeg" hidden>
+      </label>
+
+      <label class="field">
+        <span>صيغة المخرجات</span>
+        <select id="formats">
+          <option value="docx">DOCX</option>
+          <option value="docx,txt" selected>DOCX + TXT</option>
+          <option value="txt">TXT</option>
+        </select>
+      </label>
+
+      <button class="btn primary" id="startBtn" type="button">
+        <span class="btn-label">بدء التحويل</span>
+        <span class="spinner" hidden aria-hidden="true"></span>
+      </button>
+      <button class="btn ghost" id="cancelBtn" type="button" hidden>إيقاف الانتظار</button>
+
+      <div class="status" role="status" aria-live="polite">
+        <ol class="steps" id="steps" aria-hidden="true">
+          <li>إنشاء مسودة</li>
+          <li>رفع الملف</li>
+          <li>تشغيل السير</li>
+          <li>انتظار المخرجات</li>
+        </ol>
+        <p class="status-text" id="statusText">جاهز للبدء.</p>
+      </div>
+
+      <div class="results" id="results" hidden>
+        <h3>المخرجات جاهزة</h3>
+        <div class="results-list" id="resultsList"></div>
+      </div>
+    </section>
+
+    <footer>
+      يُرفع الملف إلى مسودة إصدار في مستودعك، ويُحذف بعد التحويل.<br>
+      لا يُرسل التوكن أو الملف إلى أي خادم آخر غير GitHub.
+    </footer>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const $ = (sel) => document.querySelector(sel);
+      const API = "https://api.github.com";
+      const UPLOADS = "https://uploads.github.com";
+      const LS_REPO = "tahweel.repo";
+      const LS_TOKEN = "tahweel.token";
+      const POLL_MS = 10000;
+      const MAX_WAIT_MS = 30 * 60 * 1000;
+      const ALLOWED_FILE = /\.(pdf|png|jpe?g)$/i;
+
+      const els = {
+        settings: $("#settings"),
+        repo: $("#repo"),
+        token: $("#token"),
+        toggleToken: $("#toggleToken"),
+        saveSettings: $("#saveSettings"),
+        savedMsg: $("#savedMsg"),
+        drop: $("#drop"),
+        file: $("#file"),
+        fileName: $("#fileName"),
+        fileMeta: $("#fileMeta"),
+        formats: $("#formats"),
+        startBtn: $("#startBtn"),
+        startLabel: $("#startBtn .btn-label"),
+        spinner: $("#startBtn .spinner"),
+        cancelBtn: $("#cancelBtn"),
+        steps: $("#steps"),
+        statusText: $("#statusText"),
+        results: $("#results"),
+        resultsList: $("#resultsList"),
+      };
+
+      let busy = false;
+      let cancelled = false;
+      let session = null;
+      let savedTimer = null;
+
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+      function storageGet(key) {
+        try { return localStorage.getItem(key) || ""; } catch { return ""; }
+      }
+
+      function storageSet(key, value) {
+        try { localStorage.setItem(key, value); } catch { /* التخزين قد يكون معطلًا */ }
+      }
+
+      function formatSize(bytes) {
+        if (!bytes) return "0 بايت";
+        const units = ["بايت", "كيلوبايت", "ميجابايت", "جيجابايت"];
+        const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+        const value = bytes / Math.pow(1024, i);
+        return value.toFixed(i === 0 ? 0 : 1) + " " + units[i];
+      }
+
+      function setStatus(text, kind) {
+        els.statusText.textContent = text;
+        els.statusText.className = "status-text" + (kind ? " " + kind : "");
+      }
+
+      function setStep(n) {
+        [...els.steps.children].forEach((li, i) => {
+          li.classList.toggle("done", i + 1 < n);
+          li.classList.toggle("active", i + 1 === n);
+        });
+      }
+
+      function completeSteps() {
+        [...els.steps.children].forEach((li) => {
+          li.classList.remove("active");
+          li.classList.add("done");
+        });
+      }
+
+      function resetSteps() {
+        [...els.steps.children].forEach((li) => {
+          li.classList.remove("active", "done");
+        });
+      }
+
+      function setBusy(value) {
+        busy = value;
+        els.startBtn.disabled = value;
+        els.startLabel.textContent = value ? "جارٍ العمل..." : "بدء التحويل";
+        els.spinner.hidden = !value;
+        els.cancelBtn.hidden = !value;
+        els.cancelBtn.disabled = false;
+        els.cancelBtn.textContent = "إيقاف الانتظار";
+        els.file.disabled = value;
+        els.formats.disabled = value;
+      }
+
+      function describeError(err) {
+        const message = String(err && err.message ? err.message : err);
+        if (err && err.status === 401) {
+          return "التوكن غير صالح أو منتهي الصلاحية. حدّثه من الإعدادات.";
+        }
+        if (err && err.status === 403) {
+          return "رفض GitHub الطلب (403). تحقق من صلاحيات التوكن (Contents و Actions) ومن حد المعدل.";
+        }
+        if (err && err.status === 404) {
+          return "لم يتم العثور على المستودع أو المورد (404). تحقق من username/repo ومن وصول التوكن.";
+        }
+        if (err && err.status === 422) {
+          return "رفض GitHub البيانات (422). " + message;
+        }
+        return message;
+      }
+
+      async function github(path, options) {
+        const opts = options || {};
+        const token = session ? session.token : els.token.value.trim();
+        const res = await fetch((opts.base || API) + path, {
+          method: opts.method || "GET",
+          headers: Object.assign({
+            Authorization: "Bearer " + token,
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+          }, opts.headers || {}),
+          body: opts.body,
+        });
+
+        if (!res.ok) {
+          let detail = "";
+          try {
+            const data = await res.json();
+            if (data && data.message) detail = " — " + data.message;
+          } catch { /* ليس JSON */ }
+          const err = new Error("HTTP " + res.status + detail);
+          err.status = res.status;
+          throw err;
+        }
+
+        if (res.status === 204) return null;
+        return res.json();
+      }
+
+      function saveSettings(showFeedback) {
+        storageSet(LS_REPO, els.repo.value.trim());
+        storageSet(LS_TOKEN, els.token.value.trim());
+        if (showFeedback) {
+          els.savedMsg.textContent = "تم الحفظ في هذا المتصفح.";
+          els.savedMsg.classList.add("show");
+          clearTimeout(savedTimer);
+          savedTimer = setTimeout(() => els.savedMsg.classList.remove("show"), 2200);
+        }
+      }
+
+      function renderResults(assets, repo) {
+        els.results.hidden = false;
+        els.resultsList.replaceChildren();
+
+        assets.forEach((asset) => {
+          const row = document.createElement("div");
+          row.className = "result-row";
+
+          const info = document.createElement("div");
+          info.className = "result-info";
+
+          const badge = document.createElement("span");
+          badge.className = "ext";
+          const parts = (asset.name || "").split(".");
+          badge.textContent = parts.length > 1 ? parts.pop().toUpperCase().slice(0, 5) : "ملف";
+
+          const meta = document.createElement("div");
+          meta.className = "result-meta";
+          const name = document.createElement("strong");
+          name.textContent = asset.name || "ملف";
+          const size = document.createElement("small");
+          size.textContent = formatSize(asset.size || 0);
+          meta.append(name, size);
+
+          info.append(badge, meta);
+
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn primary small";
+          btn.textContent = "تنزيل";
+          btn.addEventListener("click", () => downloadAsset(asset, btn, repo));
+
+          row.append(info, btn);
+          els.resultsList.append(row);
+        });
+
+        els.results.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+
+      async function downloadAsset(asset, btn, repo) {
+        const token = els.token.value.trim();
+        if (!token) {
+          setStatus("أدخل GitHub PAT Token في الإعدادات لتنزيل المخرجات.", "error");
+          return;
+        }
+
+        const original = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "جارٍ التنزيل...";
+
+        try {
+          const res = await fetch(API + "/repos/" + repo + "/releases/assets/" + asset.id, {
+            headers: {
+              Authorization: "Bearer " + token,
+              Accept: "application/octet-stream",
+              "X-GitHub-Api-Version": "2022-11-28",
+            },
+          });
+
+          if (!res.ok) {
+            let detail = "";
+            try {
+              const data = await res.json();
+              if (data && data.message) detail = " — " + data.message;
+            } catch { /* ليس JSON */ }
+            const err = new Error("HTTP " + res.status + detail);
+            err.status = res.status;
+            throw err;
+          }
+
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = asset.name || "output";
+          link.rel = "noopener";
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+        } catch (err) {
+          setStatus("تعذّر التنزيل: " + describeError(err), "error");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = original;
+        }
+      }
+
+      async function start() {
+        if (busy) return;
+
+        const repo = els.repo.value.trim();
+        const token = els.token.value.trim();
+        const file = els.file.files[0];
+        const formats = els.formats.value;
+
+        if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+          els.settings.open = true;
+          setStatus("أدخل اسم المستودع بالصيغة username/repo في الإعدادات.", "error");
+          return;
+        }
+        if (!token) {
+          els.settings.open = true;
+          setStatus("أدخل GitHub PAT Token في الإعدادات.", "error");
+          return;
+        }
+        if (!file) {
+          setStatus("اختر ملف PDF أو صورة أولًا.", "error");
+          return;
+        }
+        if (!ALLOWED_FILE.test(file.name)) {
+          setStatus("نوع الملف غير مدعوم. المسموح: PDF أو PNG أو JPG أو JPEG.", "error");
+          return;
+        }
+
+        saveSettings(false);
+        session = { repo: repo, token: token };
+        cancelled = false;
+        setBusy(true);
+        resetSteps();
+        els.results.hidden = true;
+        els.resultsList.replaceChildren();
+
+        try {
+          setStep(1);
+          setStatus("جارٍ التحقق من المستودع...");
+          const repoInfo = await github("/repos/" + repo);
+          const branch = repoInfo.default_branch || "main";
+
+          const tag = "job-" + Date.now();
+          setStatus("إنشاء مسودة إصدار جديدة...");
+          const release = await github("/repos/" + repo + "/releases", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tag_name: tag,
+              name: tag,
+              draft: true,
+              target_commitish: branch,
+            }),
+          });
+
+          setStep(2);
+          setStatus("رفع الملف إلى المسودة...");
+          await github(
+            "/repos/" + repo + "/releases/" + release.id + "/assets?name=" + encodeURIComponent(file.name),
+            {
+              method: "POST",
+              base: UPLOADS,
+              headers: { "Content-Type": file.type || "application/octet-stream" },
+              body: file,
+            }
+          );
+
+          setStep(3);
+          setStatus("تشغيل سير العمل convert.yml...");
+          await github("/repos/" + repo + "/actions/workflows/convert.yml/dispatches", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              ref: branch,
+              inputs: {
+                release_id: String(release.id),
+                asset_name: file.name,
+                formats: formats,
+              },
+            }),
+          });
+
+          setStep(4);
+          setStatus("تم تشغيل سير العمل. بانتظار المخرجات...");
+
+          const extensions = formats.split(",").map((f) => "." + f.trim().toLowerCase());
+          const startedAt = Date.now();
+          let lastPoll = 0;
+
+          while (true) {
+            if (cancelled) throw new Error("تم إيقاف الانتظار يدويًا.");
+
+            await sleep(1000);
+            const elapsedMs = Date.now() - startedAt;
+
+            if (elapsedMs - lastPoll >= POLL_MS) {
+              lastPoll = elapsedMs;
+              const assets = await github(
+                "/repos/" + repo + "/releases/" + release.id + "/assets?per_page=100"
+              );
+              const outputs = (assets || []).filter((asset) => {
+                const name = (asset.name || "").toLowerCase();
+                return (
+                  name !== file.name.toLowerCase() &&
+                  extensions.some((ext) => name.endsWith(ext))
+                );
+              });
+
+              if (outputs.length > 0) {
+                completeSteps();
+                setStatus("اكتمل التحويل. عدد الملفات: " + outputs.length + ".", "ok");
+                renderResults(outputs, repo);
+                return;
+              }
+            }
+
+            if (elapsedMs > MAX_WAIT_MS) {
+              throw new Error("انتهت مدة الانتظار (30 دقيقة) دون ظهور المخرجات. راجع سجل Actions.");
+            }
+
+            setStatus("بانتظار المخرجات... " + Math.floor(elapsedMs / 1000) + " ثانية");
+          }
+        } catch (err) {
+          if (cancelled) {
+            setStatus("تم إيقاف الانتظار. قد يكمل سير العمل في الخلفية.", "error");
+          } else {
+            setStatus("تعذّر إكمال العملية: " + describeError(err), "error");
+          }
+        } finally {
+          setBusy(false);
+          session = null;
+        }
+      }
+
+      /* ---------- التهيئة والأحداث ---------- */
+
+      els.repo.value = storageGet(LS_REPO);
+      els.token.value = storageGet(LS_TOKEN);
+      if (!els.repo.value || !els.token.value) els.settings.open = true;
+
+      els.saveSettings.addEventListener("click", () => saveSettings(true));
+      els.repo.addEventListener("change", () => saveSettings(false));
+      els.token.addEventListener("change", () => saveSettings(false));
+
+      els.toggleToken.addEventListener("click", () => {
+        const show = els.token.type === "password";
+        els.token.type = show ? "text" : "password";
+        els.toggleToken.textContent = show ? "إخفاء" : "إظهار";
+        els.toggleToken.setAttribute("aria-label", show ? "إخفاء التوكن" : "إظهار التوكن");
+      });
+
+      els.file.addEventListener("change", () => {
+        const file = els.file.files[0];
+        if (!file) {
+          els.fileName.textContent = "اختر ملف PDF أو صورة";
+          els.fileMeta.textContent = "PDF · PNG · JPG · JPEG";
+          els.drop.classList.remove("has-file");
+          return;
+        }
+        if (!ALLOWED_FILE.test(file.name)) {
+          els.file.value = "";
+          els.drop.classList.remove("has-file");
+          els.fileName.textContent = "اختر ملف PDF أو صورة";
+          els.fileMeta.textContent = "PDF · PNG · JPG · JPEG";
+          setStatus("نوع الملف غير مدعوم. المسموح: PDF أو PNG أو JPG أو JPEG.", "error");
+          return;
+        }
+        els.fileName.textContent = file.name;
+        els.fileMeta.textContent = formatSize(file.size);
+        els.drop.classList.add("has-file");
+      });
+
+      els.drop.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          els.file.click();
+        }
+      });
+
+      els.startBtn.addEventListener("click", start);
+
+      els.cancelBtn.addEventListener("click", () => {
+        cancelled = true;
+        els.cancelBtn.disabled = true;
+        els.cancelBtn.textContent = "جارٍ الإيقاف...";
+      });
+    })();
+  </script>
+</body>
+</html>

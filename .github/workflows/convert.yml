@@ -1,0 +1,146 @@
+name: Convert with tahweel-rs
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: "معرّف مسودة الإصدار (Draft Release ID)"
+        required: true
+        type: string
+      asset_name:
+        description: "اسم الملف المرفوع في المسودة"
+        required: true
+        type: string
+      formats:
+        description: "صيغ المخرجات مفصولة بفاصلة، مثل docx,txt"
+        required: false
+        default: "docx,txt"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_ID: ${{ inputs.release_id }}
+      ASSET_NAME: ${{ inputs.asset_name }}
+      FORMATS: ${{ inputs.formats }}
+      TAHWEEL_TOKEN: ${{ secrets.TAHWEEL_TOKEN }}
+
+    steps:
+      - name: تنزيل أداة tahweel-rs v0.2.0 وتجهيزها
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 2 \
+            -o tahweel.tar.gz \
+            "https://github.com/ieasybooks/tahweel-rs/releases/download/v0.2.0/tahweel-v0.2.0-x86_64-unknown-linux-gnu.tar.gz"
+          mkdir -p tahweel-dist
+          tar -xzf tahweel.tar.gz -C tahweel-dist
+          BIN="$(find tahweel-dist -type f -name 'tahweel' | head -n 1)"
+          if [ -z "$BIN" ]; then
+            BIN="$(find tahweel-dist -type f -name 'tahweel*' | head -n 1)"
+          fi
+          if [ -z "$BIN" ]; then
+            echo "لم يتم العثور على ملف tahweel التنفيذي داخل الأرشيف." >&2
+            exit 1
+          fi
+          DIST="$(dirname "$BIN")"
+          install -m 0755 "$BIN" ./tahweel
+          # مكتبة PDFium يجب أن تبقى بجانب الملف التنفيذي (كما ينص README).
+          if [ -f "${DIST}/libpdfium.so" ]; then
+            install -m 0644 "${DIST}/libpdfium.so" ./libpdfium.so
+          fi
+
+      - name: تنزيل الملف المطلوب من مسودة الإصدار
+        run: |
+          set -euo pipefail
+          if ! [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]; then
+            echo "release_id غير صالح: $RELEASE_ID" >&2
+            exit 1
+          fi
+          case "$ASSET_NAME" in
+            */*|*..*|"")
+              echo "asset_name غير صالح: $ASSET_NAME" >&2
+              exit 1
+              ;;
+          esac
+
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          mkdir -p work
+
+          ASSET_ID="$(curl -fsSL --retry 3 --retry-delay 2 \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "${API}/releases/${RELEASE_ID}/assets?per_page=100" \
+            | jq -r --arg name "$ASSET_NAME" '.[] | select(.name == $name) | .id' | head -n 1)"
+
+          if [ -z "$ASSET_ID" ] || [ "$ASSET_ID" = "null" ]; then
+            echo "لم يتم العثور على الملف '$ASSET_NAME' في المسودة $RELEASE_ID." >&2
+            exit 1
+          fi
+          echo "ASSET_ID=${ASSET_ID}" >> "$GITHUB_ENV"
+
+          curl -fsSL --retry 3 --retry-delay 2 \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/octet-stream" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "${API}/releases/assets/${ASSET_ID}" \
+            -o "work/${ASSET_NAME}"
+
+      - name: التحويل عبر Google Drive OAuth
+        run: |
+          set -euo pipefail
+          if [ -z "${TAHWEEL_TOKEN}" ]; then
+            echo "السر TAHWEEL_TOKEN فارغ أو غير مضبوط." >&2
+            exit 1
+          fi
+
+          trap 'rm -f google-token.json "work/${ASSET_NAME}"' EXIT
+          printf '%s' "$TAHWEEL_TOKEN" > google-token.json
+          chmod 600 google-token.json
+
+          ./tahweel "work/${ASSET_NAME}" \
+            --recognizer drive-oauth \
+            --drive-token google-token.json \
+            -f "$FORMATS"
+
+          rm -f google-token.json "work/${ASSET_NAME}"
+          trap - EXIT
+
+          ls -la work
+
+      - name: حذف الملف الأصلي ورفع المخرجات إلى المسودة
+        run: |
+          set -euo pipefail
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          UPLOADS="https://uploads.github.com/repos/${GITHUB_REPOSITORY}"
+          AUTH=(
+            -H "Authorization: Bearer ${GH_TOKEN}"
+            -H "Accept: application/vnd.github+json"
+            -H "X-GitHub-Api-Version: 2022-11-28"
+          )
+
+          curl -fsSL -X DELETE "${AUTH[@]}" "${API}/releases/assets/${ASSET_ID}"
+
+          shopt -s nullglob
+          files=(work/*)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "لم تنتج الأداة أي ملفات في work/." >&2
+            exit 1
+          fi
+
+          for f in "${files[@]}"; do
+            name="$(basename "$f")"
+            encoded="$(jq -rn --arg v "$name" '$v|@uri')"
+            echo "رفع: $name"
+            curl -fsSL -X POST "${AUTH[@]}" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@$f" \
+              "${UPLOADS}/releases/${RELEASE_ID}/assets?name=${encoded}" \
+              -o /dev/null
+          done
