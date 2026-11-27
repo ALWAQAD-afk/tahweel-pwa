@@ -7,8 +7,8 @@ on:
         description: "معرّف مسودة الإصدار (Draft Release ID)"
         required: true
         type: string
-      asset_name:
-        description: "اسم الملف المرفوع في المسودة"
+      file_path:
+        description: "مسار الملف المؤقت داخل المستودع (tmp/<id>/<filename>)"
         required: true
         type: string
       formats:
@@ -27,7 +27,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE_ID: ${{ inputs.release_id }}
-      ASSET_NAME: ${{ inputs.asset_name }}
+      FILE_PATH: ${{ inputs.file_path }}
       FORMATS: ${{ inputs.formats }}
       TAHWEEL_TOKEN: ${{ secrets.TAHWEEL_TOKEN }}
 
@@ -55,42 +55,54 @@ jobs:
             install -m 0644 "${DIST}/libpdfium.so" ./libpdfium.so
           fi
 
-      - name: تنزيل الملف المطلوب من مسودة الإصدار
+      - name: تنزيل الملف المؤقت من المستودع عبر Contents API
         run: |
           set -euo pipefail
           if ! [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]; then
             echo "release_id غير صالح: $RELEASE_ID" >&2
             exit 1
           fi
-          case "$ASSET_NAME" in
-            */*|*..*|"")
-              echo "asset_name غير صالح: $ASSET_NAME" >&2
-              exit 1
-              ;;
-          esac
-
-          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
-          mkdir -p work
-
-          ASSET_ID="$(curl -fsSL --retry 3 --retry-delay 2 \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            "${API}/releases/${RELEASE_ID}/assets?per_page=100" \
-            | jq -r --arg name "$ASSET_NAME" '.[] | select(.name == $name) | .id' | head -n 1)"
-
-          if [ -z "$ASSET_ID" ] || [ "$ASSET_ID" = "null" ]; then
-            echo "لم يتم العثور على الملف '$ASSET_NAME' في المسودة $RELEASE_ID." >&2
+          if [[ "$FILE_PATH" == *$'\n'* ]] || [[ "$FILE_PATH" == *".."* ]] || ! [[ "$FILE_PATH" =~ ^tmp/[A-Za-z0-9._-]+/[^/]+$ ]]; then
+            echo "file_path غير صالح: $FILE_PATH" >&2
             exit 1
           fi
-          echo "ASSET_ID=${ASSET_ID}" >> "$GITHUB_ENV"
 
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          AUTH=(
+            -H "Authorization: Bearer ${GH_TOKEN}"
+            -H "X-GitHub-Api-Version: 2022-11-28"
+          )
+
+          DIR_PATH="$(dirname "$FILE_PATH")"
+          FILE_NAME="$(basename "$FILE_PATH")"
+          ENCODED_DIR="$(printf '%s' "$DIR_PATH" | jq -Rr 'split("/") | map(@uri) | join("/")')"
+          ENCODED_FILE="$(printf '%s' "$FILE_PATH" | jq -Rr 'split("/") | map(@uri) | join("/")')"
+          ENCODED_REF="$(printf '%s' "$GITHUB_REF_NAME" | jq -Rr '@uri')"
+
+          # الاستعلام عن محتوى المجلد يعيد SHA الملف حتى لو تجاوز حجمه 1MB
+          FILE_SHA="$(curl -fsSL --retry 3 --retry-delay 2 \
+            "${AUTH[@]}" \
+            -H "Accept: application/vnd.github+json" \
+            "${API}/contents/${ENCODED_DIR}?ref=${ENCODED_REF}" \
+            | jq -r --arg name "$FILE_NAME" '.[] | select(.name == $name) | .sha' | head -n 1)"
+
+          if [ -z "$FILE_SHA" ] || [ "$FILE_SHA" = "null" ]; then
+            echo "لم يتم العثور على الملف '$FILE_PATH' في الفرع ${GITHUB_REF_NAME}." >&2
+            exit 1
+          fi
+
+          {
+            echo "FILE_NAME=${FILE_NAME}"
+            echo "FILE_SHA=${FILE_SHA}"
+            echo "ENCODED_FILE=${ENCODED_FILE}"
+          } >> "$GITHUB_ENV"
+
+          mkdir -p work
           curl -fsSL --retry 3 --retry-delay 2 \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/octet-stream" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            "${API}/releases/assets/${ASSET_ID}" \
-            -o "work/${ASSET_NAME}"
+            "${AUTH[@]}" \
+            -H "Accept: application/vnd.github.raw+json" \
+            "${API}/contents/${ENCODED_FILE}?ref=${ENCODED_REF}" \
+            -o "work/${FILE_NAME}"
 
       - name: التحويل عبر Google Drive OAuth
         run: |
@@ -100,32 +112,29 @@ jobs:
             exit 1
           fi
 
-          trap 'rm -f google-token.json "work/${ASSET_NAME}"' EXIT
+          trap 'rm -f google-token.json "work/${FILE_NAME}"' EXIT
           printf '%s' "$TAHWEEL_TOKEN" > google-token.json
           chmod 600 google-token.json
 
-          ./tahweel "work/${ASSET_NAME}" \
+          ./tahweel "work/${FILE_NAME}" \
             --recognizer drive-oauth \
             --drive-token google-token.json \
             -f "$FORMATS"
 
-          rm -f google-token.json "work/${ASSET_NAME}"
+          rm -f google-token.json "work/${FILE_NAME}"
           trap - EXIT
 
           ls -la work
 
-      - name: حذف الملف الأصلي ورفع المخرجات إلى المسودة
+      - name: رفع المخرجات إلى مسودة الإصدار
         run: |
           set -euo pipefail
-          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
           UPLOADS="https://uploads.github.com/repos/${GITHUB_REPOSITORY}"
           AUTH=(
             -H "Authorization: Bearer ${GH_TOKEN}"
             -H "Accept: application/vnd.github+json"
             -H "X-GitHub-Api-Version: 2022-11-28"
           )
-
-          curl -fsSL -X DELETE "${AUTH[@]}" "${API}/releases/assets/${ASSET_ID}"
 
           shopt -s nullglob
           files=(work/*)
@@ -144,3 +153,40 @@ jobs:
               "${UPLOADS}/releases/${RELEASE_ID}/assets?name=${encoded}" \
               -o /dev/null
           done
+
+      - name: حذف الملف المؤقت من المستودع
+        if: always() && env.ENCODED_FILE != '' && env.FILE_SHA != ''
+        run: |
+          set -euo pipefail
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          AUTH=(
+            -H "Authorization: Bearer ${GH_TOKEN}"
+            -H "Accept: application/vnd.github+json"
+            -H "X-GitHub-Api-Version: 2022-11-28"
+          )
+
+          BODY="$(jq -n \
+            --arg msg "chore: remove temp file ${FILE_PATH}" \
+            --arg sha "$FILE_SHA" \
+            --arg branch "$GITHUB_REF_NAME" \
+            '{message: $msg, sha: $sha, branch: $branch}')"
+
+          for attempt in 1 2 3; do
+            STATUS="$(curl -sS -o /tmp/del_resp.json -w '%{http_code}' -X DELETE \
+              "${AUTH[@]}" \
+              -H "Content-Type: application/json" \
+              -d "$BODY" \
+              "${API}/contents/${ENCODED_FILE}")"
+
+            if [ "$STATUS" = "200" ] || [ "$STATUS" = "404" ]; then
+              echo "تم حذف الملف المؤقت: ${FILE_PATH} (HTTP ${STATUS})"
+              exit 0
+            fi
+
+            echo "محاولة حذف الملف المؤقت (${attempt}) أعادت HTTP ${STATUS}" >&2
+            cat /tmp/del_resp.json >&2 || true
+            sleep 2
+          done
+
+          echo "تعذّر حذف الملف المؤقت: ${FILE_PATH}" >&2
+          exit 1

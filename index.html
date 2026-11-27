@@ -580,7 +580,7 @@
     </section>
 
     <footer>
-      يُرفع الملف إلى مسودة إصدار في مستودعك، ويُحذف بعد التحويل.<br>
+      يُرفع الملف مؤقتًا إلى مستودعك عبر GitHub API، ويُحذف بعد التحويل.<br>
       لا يُرسل التوكن أو الملف إلى أي خادم آخر غير GitHub.
     </footer>
   </main>
@@ -591,11 +591,11 @@
 
       const $ = (sel) => document.querySelector(sel);
       const API = "https://api.github.com";
-      const UPLOADS = "https://uploads.github.com";
       const LS_REPO = "tahweel.repo";
       const LS_TOKEN = "tahweel.token";
       const POLL_MS = 10000;
       const MAX_WAIT_MS = 30 * 60 * 1000;
+      const MAX_FILE_BYTES = 75 * 1024 * 1024;
       const ALLOWED_FILE = /\.(pdf|png|jpe?g)$/i;
 
       const els = {
@@ -691,16 +691,35 @@
         if (err && err.status === 404) {
           return "لم يتم العثور على المستودع أو المورد (404). تحقق من username/repo ومن وصول التوكن.";
         }
+        if (err && err.status === 409) {
+          return "حدث تعارض في تحديث المستودع (409). أعد المحاولة.";
+        }
+        if (err && err.status === 413) {
+          return "حجم الملف يتجاوز حد الطلب المسموح به في GitHub API (413).";
+        }
         if (err && err.status === 422) {
           return "رفض GitHub البيانات (422). " + message;
         }
         return message;
       }
 
+      function fileToBase64(file) {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const result = String(reader.result || "");
+            const comma = result.indexOf(",");
+            resolve(comma >= 0 ? result.slice(comma + 1) : result);
+          };
+          reader.onerror = () => reject(reader.error || new Error("تعذّرت قراءة الملف."));
+          reader.readAsDataURL(file);
+        });
+      }
+
       async function github(path, options) {
         const opts = options || {};
         const token = session ? session.token : els.token.value.trim();
-        const res = await fetch((opts.base || API) + path, {
+        const res = await fetch(API + path, {
           method: opts.method || "GET",
           headers: Object.assign({
             Authorization: "Bearer " + token,
@@ -850,6 +869,10 @@
           setStatus("نوع الملف غير مدعوم. المسموح: PDF أو PNG أو JPG أو JPEG.", "error");
           return;
         }
+        if (file.size > MAX_FILE_BYTES) {
+          setStatus("حجم الملف كبير جدًا للرفع عبر GitHub Contents API (الحد التقريبي 75 ميجابايت).", "error");
+          return;
+        }
 
         saveSettings(false);
         session = { repo: repo, token: token };
@@ -859,13 +882,16 @@
         els.results.hidden = true;
         els.resultsList.replaceChildren();
 
+        let uploadedTemp = null;
+
         try {
           setStep(1);
           setStatus("جارٍ التحقق من المستودع...");
           const repoInfo = await github("/repos/" + repo);
           const branch = repoInfo.default_branch || "main";
 
-          const tag = "job-" + Date.now();
+          const jobId = Date.now() + "-" + Math.random().toString(36).slice(2, 8);
+          const tag = "job-" + jobId;
           setStatus("إنشاء مسودة إصدار جديدة...");
           const release = await github("/repos/" + repo + "/releases", {
             method: "POST",
@@ -879,16 +905,24 @@
           });
 
           setStep(2);
-          setStatus("رفع الملف إلى المسودة...");
-          await github(
-            "/repos/" + repo + "/releases/" + release.id + "/assets?name=" + encodeURIComponent(file.name),
-            {
-              method: "POST",
-              base: UPLOADS,
-              headers: { "Content-Type": file.type || "application/octet-stream" },
-              body: file,
-            }
-          );
+          setStatus("قراءة الملف ورفعه مؤقتًا إلى المستودع...");
+          const safeName = file.name.replace(/[\\/]+/g, "_").replace(/\.\./g, "_");
+          const filePath = "tmp/" + jobId + "/" + safeName;
+          const encodedPath = "tmp/" + encodeURIComponent(jobId) + "/" + encodeURIComponent(safeName);
+          const base64Content = await fileToBase64(file);
+
+          const uploadRes = await github("/repos/" + repo + "/contents/" + encodedPath, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              message: "chore: upload temp file " + jobId,
+              content: base64Content,
+              branch: branch,
+            }),
+          });
+          if (uploadRes && uploadRes.content && uploadRes.content.sha) {
+            uploadedTemp = { encodedPath: encodedPath, sha: uploadRes.content.sha, branch: branch, jobId: jobId };
+          }
 
           setStep(3);
           setStatus("تشغيل سير العمل convert.yml...");
@@ -899,11 +933,12 @@
               ref: branch,
               inputs: {
                 release_id: String(release.id),
-                asset_name: file.name,
+                file_path: filePath,
                 formats: formats,
               },
             }),
           });
+          uploadedTemp = null;
 
           setStep(4);
           setStatus("تم تشغيل سير العمل. بانتظار المخرجات...");
@@ -925,10 +960,7 @@
               );
               const outputs = (assets || []).filter((asset) => {
                 const name = (asset.name || "").toLowerCase();
-                return (
-                  name !== file.name.toLowerCase() &&
-                  extensions.some((ext) => name.endsWith(ext))
-                );
+                return extensions.some((ext) => name.endsWith(ext));
               });
 
               if (outputs.length > 0) {
@@ -946,6 +978,19 @@
             setStatus("بانتظار المخرجات... " + Math.floor(elapsedMs / 1000) + " ثانية");
           }
         } catch (err) {
+          if (uploadedTemp) {
+            try {
+              await github("/repos/" + repo + "/contents/" + uploadedTemp.encodedPath, {
+                method: "DELETE",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  message: "chore: cleanup temp file " + uploadedTemp.jobId,
+                  sha: uploadedTemp.sha,
+                  branch: uploadedTemp.branch,
+                }),
+              });
+            } catch { /* تجاهل تعذر الحذف الاحتياطي */ }
+          }
           if (cancelled) {
             setStatus("تم إيقاف الانتظار. قد يكمل سير العمل في الخلفية.", "error");
           } else {
