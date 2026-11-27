@@ -565,7 +565,7 @@
 
       <div class="status" role="status" aria-live="polite">
         <ol class="steps" id="steps" aria-hidden="true">
-          <li>إنشاء مسودة</li>
+          <li>تجهيز الطلب</li>
           <li>رفع الملف</li>
           <li>تشغيل السير</li>
           <li>انتظار المخرجات</li>
@@ -580,7 +580,7 @@
     </section>
 
     <footer>
-      يُرفع الملف مؤقتًا إلى مستودعك عبر GitHub API، ويُحذف بعد التحويل.<br>
+      يُرفع الملف مؤقتًا إلى <code>tmp/</code> ثم يُحذف بعد التحويل، وتُحفظ المخرجات في <code>outputs/</code>.<br>
       لا يُرسل التوكن أو الملف إلى أي خادم آخر غير GitHub.
     </footer>
   </main>
@@ -755,11 +755,11 @@
         }
       }
 
-      function renderResults(assets, repo) {
+      function renderResults(items, repo, branch) {
         els.results.hidden = false;
         els.resultsList.replaceChildren();
 
-        assets.forEach((asset) => {
+        items.forEach((item) => {
           const row = document.createElement("div");
           row.className = "result-row";
 
@@ -768,15 +768,15 @@
 
           const badge = document.createElement("span");
           badge.className = "ext";
-          const parts = (asset.name || "").split(".");
+          const parts = (item.name || "").split(".");
           badge.textContent = parts.length > 1 ? parts.pop().toUpperCase().slice(0, 5) : "ملف";
 
           const meta = document.createElement("div");
           meta.className = "result-meta";
           const name = document.createElement("strong");
-          name.textContent = asset.name || "ملف";
+          name.textContent = item.name || "ملف";
           const size = document.createElement("small");
-          size.textContent = formatSize(asset.size || 0);
+          size.textContent = formatSize(item.size || 0);
           meta.append(name, size);
 
           info.append(badge, meta);
@@ -785,7 +785,7 @@
           btn.type = "button";
           btn.className = "btn primary small";
           btn.textContent = "تنزيل";
-          btn.addEventListener("click", () => downloadAsset(asset, btn, repo));
+          btn.addEventListener("click", () => downloadOutput(item, btn, repo, branch));
 
           row.append(info, btn);
           els.resultsList.append(row);
@@ -794,7 +794,7 @@
         els.results.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
 
-      async function downloadAsset(asset, btn, repo) {
+      async function downloadOutput(item, btn, repo, branch) {
         const token = els.token.value.trim();
         if (!token) {
           setStatus("أدخل GitHub PAT Token في الإعدادات لتنزيل المخرجات.", "error");
@@ -806,13 +806,17 @@
         btn.textContent = "جارٍ التنزيل...";
 
         try {
-          const res = await fetch(API + "/repos/" + repo + "/releases/assets/" + asset.id, {
-            headers: {
-              Authorization: "Bearer " + token,
-              Accept: "application/octet-stream",
-              "X-GitHub-Api-Version": "2022-11-28",
-            },
-          });
+          const encodedPath = (item.path || "").split("/").map(encodeURIComponent).join("/");
+          const res = await fetch(
+            API + "/repos/" + repo + "/contents/" + encodedPath + "?ref=" + encodeURIComponent(branch),
+            {
+              headers: {
+                Authorization: "Bearer " + token,
+                Accept: "application/vnd.github.raw+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+              },
+            }
+          );
 
           if (!res.ok) {
             let detail = "";
@@ -829,7 +833,7 @@
           const url = URL.createObjectURL(blob);
           const link = document.createElement("a");
           link.href = url;
-          link.download = asset.name || "output";
+          link.download = item.name || "output";
           link.rel = "noopener";
           document.body.appendChild(link);
           link.click();
@@ -889,20 +893,7 @@
           setStatus("جارٍ التحقق من المستودع...");
           const repoInfo = await github("/repos/" + repo);
           const branch = repoInfo.default_branch || "main";
-
           const jobId = Date.now() + "-" + Math.random().toString(36).slice(2, 8);
-          const tag = "job-" + jobId;
-          setStatus("إنشاء مسودة إصدار جديدة...");
-          const release = await github("/repos/" + repo + "/releases", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              tag_name: tag,
-              name: tag,
-              draft: true,
-              target_commitish: branch,
-            }),
-          });
 
           setStep(2);
           setStatus("قراءة الملف ورفعه مؤقتًا إلى المستودع...");
@@ -932,7 +923,7 @@
             body: JSON.stringify({
               ref: branch,
               inputs: {
-                release_id: String(release.id),
+                job_id: jobId,
                 file_path: filePath,
                 formats: formats,
               },
@@ -944,6 +935,7 @@
           setStatus("تم تشغيل سير العمل. بانتظار المخرجات...");
 
           const extensions = formats.split(",").map((f) => "." + f.trim().toLowerCase());
+          const outputsApiPath = "/repos/" + repo + "/contents/outputs/" + encodeURIComponent(jobId) + "?ref=" + encodeURIComponent(branch);
           const startedAt = Date.now();
           let lastPoll = 0;
 
@@ -955,18 +947,28 @@
 
             if (elapsedMs - lastPoll >= POLL_MS) {
               lastPoll = elapsedMs;
-              const assets = await github(
-                "/repos/" + repo + "/releases/" + release.id + "/assets?per_page=100"
-              );
-              const outputs = (assets || []).filter((asset) => {
-                const name = (asset.name || "").toLowerCase();
+              let items = [];
+              try {
+                const res = await github(outputsApiPath);
+                if (Array.isArray(res)) items = res;
+              } catch (pollErr) {
+                if (!pollErr || pollErr.status !== 404) throw pollErr;
+              }
+
+              const outputs = items.filter((item) => {
+                if (!item || item.type !== "file") return false;
+                const name = (item.name || "").toLowerCase();
                 return extensions.some((ext) => name.endsWith(ext));
               });
 
-              if (outputs.length > 0) {
+              const allReady = outputs.length > 0 && extensions.every((ext) =>
+                outputs.some((item) => (item.name || "").toLowerCase().endsWith(ext))
+              );
+
+              if (allReady) {
                 completeSteps();
                 setStatus("اكتمل التحويل. عدد الملفات: " + outputs.length + ".", "ok");
-                renderResults(outputs, repo);
+                renderResults(outputs, repo, branch);
                 return;
               }
             }

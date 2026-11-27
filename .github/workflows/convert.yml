@@ -3,8 +3,8 @@ name: Convert with tahweel-rs
 on:
   workflow_dispatch:
     inputs:
-      release_id:
-        description: "معرّف مسودة الإصدار (Draft Release ID)"
+      job_id:
+        description: "معرّف العملية لحفظ المخرجات في مجلد outputs/<job_id>"
         required: true
         type: string
       file_path:
@@ -26,7 +26,7 @@ jobs:
     timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
-      RELEASE_ID: ${{ inputs.release_id }}
+      JOB_ID: ${{ inputs.job_id }}
       FILE_PATH: ${{ inputs.file_path }}
       FORMATS: ${{ inputs.formats }}
       TAHWEEL_TOKEN: ${{ secrets.TAHWEEL_TOKEN }}
@@ -58,8 +58,8 @@ jobs:
       - name: تنزيل الملف المؤقت من المستودع عبر Contents API
         run: |
           set -euo pipefail
-          if ! [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]; then
-            echo "release_id غير صالح: $RELEASE_ID" >&2
+          if ! [[ "$JOB_ID" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "job_id غير صالح: $JOB_ID" >&2
             exit 1
           fi
           if [[ "$FILE_PATH" == *$'\n'* ]] || [[ "$FILE_PATH" == *".."* ]] || ! [[ "$FILE_PATH" =~ ^tmp/[A-Za-z0-9._-]+/[^/]+$ ]]; then
@@ -126,10 +126,10 @@ jobs:
 
           ls -la work
 
-      - name: رفع المخرجات إلى مسودة الإصدار
+      - name: رفع المخرجات إلى مجلد outputs عبر Contents API
         run: |
           set -euo pipefail
-          UPLOADS="https://uploads.github.com/repos/${GITHUB_REPOSITORY}"
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
           AUTH=(
             -H "Authorization: Bearer ${GH_TOKEN}"
             -H "Accept: application/vnd.github+json"
@@ -146,12 +146,38 @@ jobs:
           for f in "${files[@]}"; do
             name="$(basename "$f")"
             encoded="$(jq -rn --arg v "$name" '$v|@uri')"
-            echo "رفع: $name"
-            curl -fsSL -X POST "${AUTH[@]}" \
-              -H "Content-Type: application/octet-stream" \
-              --data-binary "@$f" \
-              "${UPLOADS}/releases/${RELEASE_ID}/assets?name=${encoded}" \
-              -o /dev/null
+            echo "رفع: outputs/${JOB_ID}/${name}"
+
+            {
+              printf '{"message":%s,"branch":%s,"content":"' \
+                "$(jq -rn --arg m "chore: add output ${JOB_ID}/${name}" '$m')" \
+                "$(jq -rn --arg b "$GITHUB_REF_NAME" '$b')"
+              base64 -w 0 "$f"
+              printf '"}'
+            } > /tmp/upload_payload.json
+
+            uploaded=false
+            for attempt in 1 2 3; do
+              STATUS="$(curl -sS -o /tmp/up_resp.json -w '%{http_code}' -X PUT \
+                "${AUTH[@]}" \
+                -H "Content-Type: application/json" \
+                --data-binary @/tmp/upload_payload.json \
+                "${API}/contents/outputs/${JOB_ID}/${encoded}")"
+
+              if [ "$STATUS" = "200" ] || [ "$STATUS" = "201" ]; then
+                uploaded=true
+                break
+              fi
+              echo "محاولة رفع المخرج (${attempt}) أعادت HTTP ${STATUS}" >&2
+              cat /tmp/up_resp.json >&2 || true
+              sleep 2
+            done
+
+            rm -f /tmp/upload_payload.json
+            if [ "$uploaded" != "true" ]; then
+              echo "تعذّر رفع المخرج: $name" >&2
+              exit 1
+            fi
           done
 
       - name: حذف الملف المؤقت من المستودع
