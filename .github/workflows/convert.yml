@@ -148,13 +148,18 @@ jobs:
             encoded="$(jq -rn --arg v "$name" '$v|@uri')"
             echo "رفع: outputs/${JOB_ID}/${name}"
 
-            {
-              printf '{"message":%s,"branch":%s,"content":"' \
-                "$(jq -rn --arg m "chore: add output ${JOB_ID}/${name}" '$m')" \
-                "$(jq -rn --arg b "$GITHUB_REF_NAME" '$b')"
-              base64 -w 0 "$f"
-              printf '"}'
-            } > /tmp/upload_payload.json
+            python3 -c "
+import base64, json, sys
+with open(sys.argv[1], 'rb') as fh:
+    b64 = base64.b64encode(fh.read()).decode()
+payload = {
+    'message': 'chore: add output ' + sys.argv[2] + '/' + sys.argv[3],
+    'branch': sys.argv[4],
+    'content': b64
+}
+with open('/tmp/upload_payload.json', 'w') as out:
+    json.dump(payload, out)
+" "$f" "$JOB_ID" "$name" "$GITHUB_REF_NAME"
 
             uploaded=false
             for attempt in 1 2 3; do
