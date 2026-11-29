@@ -1,5 +1,7 @@
 name: Convert with tahweel-rs
 
+run-name: "Convert ${{ inputs.job_id }}"
+
 on:
   workflow_dispatch:
     inputs:
@@ -148,18 +150,24 @@ jobs:
             encoded="$(jq -rn --arg v "$name" '$v|@uri')"
             echo "رفع: outputs/${JOB_ID}/${name}"
 
-            python3 -c "
-import base64, json, sys
-with open(sys.argv[1], 'rb') as fh:
-    b64 = base64.b64encode(fh.read()).decode()
-payload = {
-    'message': 'chore: add output ' + sys.argv[2] + '/' + sys.argv[3],
-    'branch': sys.argv[4],
-    'content': b64
-}
-with open('/tmp/upload_payload.json', 'w') as out:
-    json.dump(payload, out)
-" "$f" "$JOB_ID" "$name" "$GITHUB_REF_NAME"
+            base64 -w0 "$f" > /tmp/output.b64
+            jq -n \
+              --arg msg "chore: add output ${JOB_ID}/${name}" \
+              --arg branch "$GITHUB_REF_NAME" \
+              --rawfile content /tmp/output.b64 \
+              '{message: $msg, branch: $branch, content: $content}' \
+              > /tmp/upload_payload.json
+
+            # إن كان الملف موجودًا مسبقًا (إعادة محاولة) نضيف sha لتحديثه بدل رفض الطلب.
+            EXISTING_SHA="$(curl -sS --retry 3 --retry-delay 2 \
+              "${AUTH[@]}" \
+              "${API}/contents/outputs/${JOB_ID}/${encoded}?ref=${GITHUB_REF_NAME}" \
+              | jq -r '.sha // empty' 2>/dev/null || true)"
+            if [ -n "$EXISTING_SHA" ]; then
+              jq --arg sha "$EXISTING_SHA" '. + {sha: $sha}' \
+                /tmp/upload_payload.json > /tmp/upload_payload.tmp
+              mv /tmp/upload_payload.tmp /tmp/upload_payload.json
+            fi
 
             uploaded=false
             for attempt in 1 2 3; do
@@ -178,7 +186,7 @@ with open('/tmp/upload_payload.json', 'w') as out:
               sleep 2
             done
 
-            rm -f /tmp/upload_payload.json
+            rm -f /tmp/upload_payload.json /tmp/output.b64
             if [ "$uploaded" != "true" ]; then
               echo "تعذّر رفع المخرج: $name" >&2
               exit 1
