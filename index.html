@@ -721,6 +721,7 @@
         const token = session ? session.token : els.token.value.trim();
         const res = await fetch(API + path, {
           method: opts.method || "GET",
+          cache: "no-store",
           headers: Object.assign({
             Authorization: "Bearer " + token,
             Accept: "application/vnd.github+json",
@@ -806,34 +807,59 @@
         btn.textContent = "جارٍ التنزيل...";
 
         try {
-          const encodedPath = (item.path || "").split("/").map(encodeURIComponent).join("/");
-          const res = await fetch(
-            API + "/repos/" + repo + "/contents/" + encodedPath + "?ref=" + encodeURIComponent(branch),
-            {
-              headers: {
-                Authorization: "Bearer " + token,
-                Accept: "application/vnd.github.raw+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-              },
-            }
-          );
+          const filename = item.name || "output";
 
-          if (!res.ok) {
-            let detail = "";
-            try {
-              const data = await res.json();
-              if (data && data.message) detail = " — " + data.message;
-            } catch { /* ليس JSON */ }
-            const err = new Error("HTTP " + res.status + detail);
-            err.status = res.status;
-            throw err;
+          // على iOS داخل PWA مثبّتة قد يُتجاهل التنزيل عبر blob؛ نفتح الملف الخام مباشرة.
+          const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) ||
+            (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+          const isStandalone = window.navigator.standalone === true ||
+            window.matchMedia("(display-mode: standalone)").matches;
+          if (isIOS && isStandalone && item.download_url && window.open(item.download_url, "_blank")) {
+            return;
           }
 
-          const blob = await res.blob();
+          let blob;
+
+          // الرابط الخام يعمل للمستودعات العامة ويتفادى إعادة توجيه Contents API.
+          if (item.download_url) {
+            const rawRes = await fetch(item.download_url, { cache: "no-store" });
+            if (!rawRes.ok) {
+              const err = new Error("HTTP " + rawRes.status);
+              err.status = rawRes.status;
+              throw err;
+            }
+            blob = await rawRes.blob();
+          } else {
+            const encodedPath = (item.path || "").split("/").map(encodeURIComponent).join("/");
+            const res = await fetch(
+              API + "/repos/" + repo + "/contents/" + encodedPath + "?ref=" + encodeURIComponent(branch),
+              {
+                headers: {
+                  Authorization: "Bearer " + token,
+                  Accept: "application/vnd.github.raw+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                },
+              }
+            );
+
+            if (!res.ok) {
+              let detail = "";
+              try {
+                const data = await res.json();
+                if (data && data.message) detail = " — " + data.message;
+              } catch { /* ليس JSON */ }
+              const err = new Error("HTTP " + res.status + detail);
+              err.status = res.status;
+              throw err;
+            }
+
+            blob = await res.blob();
+          }
+
           const url = URL.createObjectURL(blob);
           const link = document.createElement("a");
           link.href = url;
-          link.download = item.name || "output";
+          link.download = filename;
           link.rel = "noopener";
           document.body.appendChild(link);
           link.click();
@@ -936,8 +962,11 @@
 
           const extensions = formats.split(",").map((f) => "." + f.trim().toLowerCase());
           const outputsApiPath = "/repos/" + repo + "/contents/outputs/" + encodeURIComponent(jobId) + "?ref=" + encodeURIComponent(branch);
+          const runsApiPath = "/repos/" + repo + "/actions/workflows/convert.yml/runs?event=workflow_dispatch&per_page=20";
           const startedAt = Date.now();
           let lastPoll = 0;
+          let run = null;
+          let outputsSeenAt = 0;
 
           while (true) {
             if (cancelled) throw new Error("تم إيقاف الانتظار يدويًا.");
@@ -947,6 +976,21 @@
 
             if (elapsedMs - lastPoll >= POLL_MS) {
               lastPoll = elapsedMs;
+
+              // تتبّع حالة التشغيل لمعرفة الفشل مبكرًا بدل انتظار 30 دقيقة.
+              try {
+                if (!run) {
+                  const runsRes = await github(runsApiPath);
+                  const list = (runsRes && runsRes.workflow_runs) || [];
+                  run = list.find((r) => String(r.display_title || r.name || "").includes(jobId)) || null;
+                } else if (run.status !== "completed") {
+                  run = await github("/repos/" + repo + "/actions/runs/" + run.id);
+                }
+              } catch (runErr) {
+                // غياب صلاحية Actions لا يمنع متابعة المخرجات.
+                if (!runErr || (runErr.status !== 404 && runErr.status !== 403)) throw runErr;
+              }
+
               let items = [];
               try {
                 const res = await github(outputsApiPath);
@@ -961,13 +1005,27 @@
                 return extensions.some((ext) => name.endsWith(ext));
               });
 
+              if (outputs.length > 0 && !outputsSeenAt) outputsSeenAt = Date.now();
+
               const allReady = outputs.length > 0 && extensions.every((ext) =>
                 outputs.some((item) => (item.name || "").toLowerCase().endsWith(ext))
               );
+              const runCompleted = !!run && run.status === "completed";
+              const runFailed = runCompleted && run.conclusion !== "success";
+              // نعرض ما توفّر إذا اكتمل التشغيل أو مرّ وقت كافٍ بعد ظهور أول ملف.
+              const settled = outputs.length > 0 &&
+                (allReady || runCompleted || Date.now() - outputsSeenAt > 90000);
 
-              if (allReady) {
+              if (runFailed && outputs.length === 0) {
+                throw new Error(
+                  "فشل سير العمل (" + (run.conclusion || "unknown") + "). راجع السجل: " + (run.html_url || "Actions")
+                );
+              }
+
+              if (settled) {
                 completeSteps();
-                setStatus("اكتمل التحويل. عدد الملفات: " + outputs.length + ".", "ok");
+                const label = allReady ? "اكتمل التحويل" : "اكتمل سير العمل";
+                setStatus(label + ". عدد الملفات: " + outputs.length + ".", "ok");
                 renderResults(outputs, repo, branch);
                 return;
               }
