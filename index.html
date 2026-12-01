@@ -162,6 +162,7 @@
 
     input[type="text"],
     input[type="password"],
+    input[type="url"],
     select {
       width: 100%;
       min-height: 48px;
@@ -241,6 +242,78 @@
     .saved.show { opacity: 1; }
     .saved.error { color: #fda4af; }
     .saved.warn { color: var(--warn); }
+
+    /* ---------- تبديل مصدر الملف ---------- */
+
+    .mode-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      padding: 4px;
+      margin-bottom: 14px;
+      background: #0c1628;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+    }
+
+    .mode-tab {
+      min-height: 40px;
+      padding: 6px 10px;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-size: .85rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background .2s, color .2s, border-color .2s;
+    }
+
+    .mode-tab[aria-selected="true"] {
+      background: var(--card-2);
+      color: var(--text);
+      border-color: rgba(56, 189, 248, .35);
+    }
+
+    .mode-tab:disabled { opacity: .55; cursor: not-allowed; }
+
+    .url-note {
+      margin-top: 10px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      background: #0d1729;
+      font-size: .79rem;
+      color: var(--muted);
+      line-height: 1.65;
+    }
+
+    .url-note strong {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--text);
+      font-size: .82rem;
+    }
+
+    .url-note ul {
+      margin: 4px 0 6px;
+      padding: 0 18px 0 0;
+    }
+
+    .url-note li { margin-bottom: 3px; }
+    .url-note code {
+      color: #7dd3fc;
+      font-size: .76rem;
+      direction: ltr;
+      unicode-bidi: embed;
+    }
+
+    .chunk-hint {
+      margin: 8px 0 0;
+      font-size: .77rem;
+      color: var(--accent);
+    }
 
     /* ---------- اختيار الملف ---------- */
 
@@ -553,16 +626,41 @@
     <section class="card">
       <h2>الملف والتحويل</h2>
 
-      <label class="drop" id="drop" for="file" role="button" tabindex="0">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M14 3v5h5"/>
-          <path d="M19 8v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7z"/>
-          <path d="M9 13h6M9 17h4"/>
-        </svg>
-        <span class="drop-title" id="fileName">اختر ملف PDF أو صورة</span>
-        <span class="drop-sub" id="fileMeta">PDF · PNG · JPG · JPEG</span>
-        <input id="file" type="file" accept=".pdf,.png,.jpg,.jpeg" hidden>
-      </label>
+      <div class="mode-tabs" role="tablist" aria-label="مصدر الملف">
+        <button type="button" class="mode-tab" id="tabFile" role="tab" aria-selected="true" aria-controls="panelFile">رفع ملف من الجهاز</button>
+        <button type="button" class="mode-tab" id="tabUrl" role="tab" aria-selected="false" aria-controls="panelUrl">تحويل عبر رابط</button>
+      </div>
+
+      <div id="panelFile" role="tabpanel" aria-labelledby="tabFile">
+        <label class="drop" id="drop" for="file" role="button" tabindex="0">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M14 3v5h5"/>
+            <path d="M19 8v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7z"/>
+            <path d="M9 13h6M9 17h4"/>
+          </svg>
+          <span class="drop-title" id="fileName">اختر ملف PDF أو صورة</span>
+          <span class="drop-sub" id="fileMeta">PDF · PNG · JPG · JPEG (حتى 200 ميجابايت مع التقسيم التلقائي)</span>
+          <input id="file" type="file" accept=".pdf,.png,.jpg,.jpeg" hidden>
+        </label>
+        <p class="chunk-hint" id="chunkHint" hidden></p>
+      </div>
+
+      <div id="panelUrl" role="tabpanel" aria-labelledby="tabUrl" hidden>
+        <label class="field" style="margin-top: 0;">
+          <span>رابط الملف أو الكتاب</span>
+          <input id="sourceUrl" type="url" dir="ltr" placeholder="https://drive.google.com/file/d/... أو رابط PDF مباشر" autocomplete="off" spellcheck="false" inputmode="url">
+        </label>
+        <div class="url-note">
+          <strong>الروابط المدعومة:</strong>
+          <ul>
+            <li><strong>الروابط المباشرة:</strong> أي رابط مباشر ينتهي أو يشير إلى <code>PDF</code> أو صورة (<code>PNG / JPG / JPEG</code>)، مثل روابط الوقفية والمكتبات المباشرة.</li>
+            <li><strong>Google Drive:</strong> روابط المشاركة العامة (تأكد من ضبط صلاحية الرابط على <em>أي شخص لديه الرابط</em>).</li>
+            <li><strong>Archive.org:</strong> رابط التنزيل المباشر <code>/download/...</code> أو رابط صفحة الكتاب <code>/details/...</code> (يُجلب ملف PDF تلقائيًا).</li>
+            <li><strong>Dropbox:</strong> روابط المشاركة العامة (يُحوَّل الرابط تلقائيًا إلى تنزيل مباشر).</li>
+          </ul>
+          <span>الأفضل للكتب الكبيرة: يُنزَّل الملف مباشرة على خوادم GitHub دون استهلاك باقة الرفع أو تضخيم المستودع.</span>
+        </div>
+      </div>
 
       <label class="field">
         <span>صيغة المخرجات</span>
@@ -582,7 +680,7 @@
       <div class="status" role="status" aria-live="polite">
         <ol class="steps" id="steps" aria-hidden="true">
           <li>تجهيز الطلب</li>
-          <li>رفع الملف</li>
+          <li id="step2Label">رفع الملف</li>
           <li>تشغيل السير</li>
           <li>انتظار المخرجات</li>
         </ol>
@@ -596,7 +694,7 @@
     </section>
 
     <footer>
-      يُرفع الملف مؤقتًا إلى <code>tmp/</code> ثم يُحذف بعد التحويل، وتُحفظ المخرجات في <code>outputs/</code>.<br>
+      عند الرفع من الجهاز يُقسَّم الملف الكبير تلقائيًا إلى أجزاء في <code>tmp/</code> وتُحذف بعد التحويل، وتُحفظ المخرجات في <code>outputs/</code>.<br>
       لا يُرسل التوكن أو الملف إلى أي خادم آخر غير GitHub.
     </footer>
   </main>
@@ -615,7 +713,8 @@
       const MAX_WAIT_MS = 30 * 60 * 1000;
       const DEFAULT_TIMEOUT_MS = 25000;
       const TRANSFER_TIMEOUT_MS = 120000;
-      const MAX_FILE_BYTES = 75 * 1024 * 1024;
+      const CHUNK_SIZE = 20 * 1024 * 1024;
+      const MAX_FILE_BYTES = 200 * 1024 * 1024;
       const ALLOWED_FILE = /\.(pdf|png|jpe?g)$/i;
       const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504]);
 
@@ -627,16 +726,23 @@
         testConnection: $("#testConnection"),
         saveSettings: $("#saveSettings"),
         savedMsg: $("#savedMsg"),
+        tabFile: $("#tabFile"),
+        tabUrl: $("#tabUrl"),
+        panelFile: $("#panelFile"),
+        panelUrl: $("#panelUrl"),
         drop: $("#drop"),
         file: $("#file"),
         fileName: $("#fileName"),
         fileMeta: $("#fileMeta"),
+        chunkHint: $("#chunkHint"),
+        sourceUrl: $("#sourceUrl"),
         formats: $("#formats"),
         startBtn: $("#startBtn"),
         startLabel: $("#startBtn .btn-label"),
         spinner: $("#startBtn .spinner"),
         cancelBtn: $("#cancelBtn"),
         steps: $("#steps"),
+        step2Label: $("#step2Label"),
         statusText: $("#statusText"),
         results: $("#results"),
         resultsList: $("#resultsList"),
@@ -647,6 +753,7 @@
       let session = null;
       let savedTimer = null;
       let wakeResolve = null;
+      let mode = "file";
 
       const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -666,6 +773,17 @@
 
       function triggerWake() {
         if (wakeResolve) wakeResolve();
+      }
+
+      function setMode(nextMode) {
+        if (busy) return;
+        mode = nextMode === "url" ? "url" : "file";
+        const isUrl = mode === "url";
+        els.tabFile.setAttribute("aria-selected", String(!isUrl));
+        els.tabUrl.setAttribute("aria-selected", String(isUrl));
+        els.panelFile.hidden = isUrl;
+        els.panelUrl.hidden = !isUrl;
+        els.step2Label.textContent = isUrl ? "إرسال الرابط" : "رفع الملف";
       }
 
       function storageGet(key) {
@@ -751,7 +869,10 @@
         els.cancelBtn.disabled = false;
         els.cancelBtn.textContent = "إيقاف الانتظار";
         els.file.disabled = value;
+        els.sourceUrl.disabled = value;
         els.formats.disabled = value;
+        els.tabFile.disabled = value;
+        els.tabUrl.disabled = value;
       }
 
       function isTransientError(err) {
@@ -784,7 +905,7 @@
           return "حدث تعارض في تحديث المستودع (409). أعد المحاولة.";
         }
         if (err && err.status === 413) {
-          return "حجم الملف يتجاوز حد الطلب المسموح به في GitHub API (413).";
+          return "حجم الطلب يتجاوز الحد المسموح به في GitHub API (413).";
         }
         if (err && err.status === 422) {
           return "رفض GitHub البيانات (422). " + message;
@@ -798,7 +919,7 @@
         return message;
       }
 
-      function fileToBase64(file) {
+      function blobToBase64(blob) {
         return new Promise((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => {
@@ -807,7 +928,7 @@
             resolve(comma >= 0 ? result.slice(comma + 1) : result);
           };
           reader.onerror = () => reject(reader.error || new Error("تعذّرت قراءة الملف."));
-          reader.readAsDataURL(file);
+          reader.readAsDataURL(blob);
         });
       }
 
@@ -1250,13 +1371,33 @@
         }
       }
 
+      async function cleanupUploadedTemps(repo, uploadedTemps) {
+        for (let i = uploadedTemps.length - 1; i >= 0; i--) {
+          const item = uploadedTemps[i];
+          try {
+            await github("/repos/" + repo + "/contents/" + item.encodedPath, {
+              method: "DELETE",
+              headers: { "Content-Type": "application/json" },
+              retries: 1,
+              body: JSON.stringify({
+                message: "chore: cleanup temp file " + item.jobId,
+                sha: item.sha,
+                branch: item.branch,
+              }),
+            });
+          } catch { /* تجاهل تعذر الحذف الاحتياطي */ }
+        }
+      }
+
       async function start() {
         if (busy) return;
 
         const repo = els.repo.value.trim();
         const token = els.token.value.trim();
-        const file = els.file.files[0];
         const formats = els.formats.value;
+        const isUrlMode = mode === "url";
+        const file = els.file.files[0];
+        const sourceUrl = els.sourceUrl.value.trim();
 
         if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
           els.settings.open = true;
@@ -1268,17 +1409,25 @@
           setStatus("أدخل GitHub PAT Token في الإعدادات.", "error");
           return;
         }
-        if (!file) {
-          setStatus("اختر ملف PDF أو صورة أولًا.", "error");
-          return;
-        }
-        if (!ALLOWED_FILE.test(file.name)) {
-          setStatus("نوع الملف غير مدعوم. المسموح: PDF أو PNG أو JPG أو JPEG.", "error");
-          return;
-        }
-        if (file.size > MAX_FILE_BYTES) {
-          setStatus("حجم الملف كبير جدًا للرفع عبر GitHub Contents API (الحد التقريبي 75 ميجابايت).", "error");
-          return;
+
+        if (isUrlMode) {
+          if (!/^https?:\/\/\S+$/i.test(sourceUrl)) {
+            setStatus("أدخل رابطًا صحيحًا يبدأ بـ http:// أو https://.", "error");
+            return;
+          }
+        } else {
+          if (!file) {
+            setStatus("اختر ملف PDF أو صورة أولًا.", "error");
+            return;
+          }
+          if (!ALLOWED_FILE.test(file.name)) {
+            setStatus("نوع الملف غير مدعوم. المسموح: PDF أو PNG أو JPG أو JPEG.", "error");
+            return;
+          }
+          if (file.size > MAX_FILE_BYTES) {
+            setStatus("حجم الملف يتجاوز 200 ميجابايت. ارفعه على Google Drive واستخدم خيار «تحويل عبر رابط».", "error");
+            return;
+          }
         }
 
         saveSettings(false);
@@ -1289,7 +1438,7 @@
         els.results.hidden = true;
         els.resultsList.replaceChildren();
 
-        let uploadedTemp = null;
+        const uploadedTemps = [];
 
         try {
           setStep(1);
@@ -1298,27 +1447,105 @@
           const branch = repoInfo.default_branch || "main";
           const jobId = Date.now() + "-" + Math.random().toString(36).slice(2, 8);
 
-          setStep(2);
-          setStatus("قراءة الملف ورفعه مؤقتًا إلى المستودع...");
-          const safeName = file.name.replace(/[\\/]+/g, "_").replace(/\.\./g, "_");
-          const filePath = "tmp/" + jobId + "/" + safeName;
-          const encodedPath = "tmp/" + encodeURIComponent(jobId) + "/" + encodeURIComponent(safeName);
-          const base64Content = await fileToBase64(file);
+          let dispatchInputs;
+          let displayLabel;
 
-          const uploadRes = await github("/repos/" + repo + "/contents/" + encodedPath, {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            timeoutMs: TRANSFER_TIMEOUT_MS,
-            retries: 2,
-            retryOnConflict: true,
-            body: JSON.stringify({
-              message: "chore: upload temp file " + jobId,
-              content: base64Content,
-              branch: branch,
-            }),
-          });
-          if (uploadRes && uploadRes.content && uploadRes.content.sha) {
-            uploadedTemp = { encodedPath: encodedPath, sha: uploadRes.content.sha, branch: branch, jobId: jobId };
+          if (isUrlMode) {
+            setStep(2);
+            setStatus("تجهيز الرابط لإرساله إلى سير العمل...");
+            dispatchInputs = {
+              job_id: jobId,
+              file_path: "",
+              source_url: sourceUrl,
+              chunks_count: "0",
+              formats: formats,
+            };
+            try {
+              displayLabel = new URL(sourceUrl).hostname;
+            } catch {
+              displayLabel = "رابط مباشر";
+            }
+          } else {
+            setStep(2);
+            const safeName = file.name.replace(/[\\/]+/g, "_").replace(/\.\./g, "_");
+            const filePath = "tmp/" + jobId + "/" + safeName;
+            displayLabel = file.name;
+
+            if (file.size > CHUNK_SIZE) {
+              const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+              for (let i = 0; i < totalChunks; i++) {
+                if (cancelled) throw new Error("تم إيقاف العملية يدويًا.");
+                const partName = "part-" + String(i).padStart(3, "0");
+                const encodedPartPath = "tmp/" + encodeURIComponent(jobId) + "/" + partName;
+                const percent = Math.round(((i + 1) / totalChunks) * 100);
+                setStatus("جارٍ رفع الجزء " + (i + 1) + " من " + totalChunks + " (" + percent + "%)...");
+
+                const chunk = file.slice(i * CHUNK_SIZE, Math.min((i + 1) * CHUNK_SIZE, file.size));
+                const base64Chunk = await blobToBase64(chunk);
+
+                const uploadRes = await github("/repos/" + repo + "/contents/" + encodedPartPath, {
+                  method: "PUT",
+                  headers: { "Content-Type": "application/json" },
+                  timeoutMs: TRANSFER_TIMEOUT_MS,
+                  retries: 2,
+                  retryOnConflict: true,
+                  body: JSON.stringify({
+                    message: "chore: upload temp chunk " + jobId + " (" + (i + 1) + "/" + totalChunks + ")",
+                    content: base64Chunk,
+                    branch: branch,
+                  }),
+                });
+                if (uploadRes && uploadRes.content && uploadRes.content.sha) {
+                  uploadedTemps.push({
+                    encodedPath: encodedPartPath,
+                    sha: uploadRes.content.sha,
+                    branch: branch,
+                    jobId: jobId,
+                  });
+                }
+              }
+
+              dispatchInputs = {
+                job_id: jobId,
+                file_path: filePath,
+                source_url: "",
+                chunks_count: String(totalChunks),
+                formats: formats,
+              };
+            } else {
+              setStatus("قراءة الملف ورفعه مؤقتًا إلى المستودع...");
+              const encodedPath = "tmp/" + encodeURIComponent(jobId) + "/" + encodeURIComponent(safeName);
+              const base64Content = await blobToBase64(file);
+
+              const uploadRes = await github("/repos/" + repo + "/contents/" + encodedPath, {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                timeoutMs: TRANSFER_TIMEOUT_MS,
+                retries: 2,
+                retryOnConflict: true,
+                body: JSON.stringify({
+                  message: "chore: upload temp file " + jobId,
+                  content: base64Content,
+                  branch: branch,
+                }),
+              });
+              if (uploadRes && uploadRes.content && uploadRes.content.sha) {
+                uploadedTemps.push({
+                  encodedPath: encodedPath,
+                  sha: uploadRes.content.sha,
+                  branch: branch,
+                  jobId: jobId,
+                });
+              }
+
+              dispatchInputs = {
+                job_id: jobId,
+                file_path: filePath,
+                source_url: "",
+                chunks_count: "0",
+                formats: formats,
+              };
+            }
           }
 
           setStep(3);
@@ -1329,21 +1556,17 @@
             retries: 2,
             body: JSON.stringify({
               ref: branch,
-              inputs: {
-                job_id: jobId,
-                file_path: filePath,
-                formats: formats,
-              },
+              inputs: dispatchInputs,
             }),
           });
-          uploadedTemp = null;
+          uploadedTemps.length = 0;
 
           const activeJob = {
             jobId: jobId,
             repo: repo,
             branch: branch,
             formats: formats,
-            fileName: file.name,
+            fileName: displayLabel,
             startedAt: Date.now(),
             runId: null,
           };
@@ -1352,19 +1575,8 @@
           setStatus("تم تشغيل سير العمل. بانتظار المخرجات...");
           await pollJob(activeJob);
         } catch (err) {
-          if (uploadedTemp) {
-            try {
-              await github("/repos/" + repo + "/contents/" + uploadedTemp.encodedPath, {
-                method: "DELETE",
-                headers: { "Content-Type": "application/json" },
-                retries: 1,
-                body: JSON.stringify({
-                  message: "chore: cleanup temp file " + uploadedTemp.jobId,
-                  sha: uploadedTemp.sha,
-                  branch: uploadedTemp.branch,
-                }),
-              });
-            } catch { /* تجاهل تعذر الحذف الاحتياطي */ }
+          if (uploadedTemps.length > 0) {
+            await cleanupUploadedTemps(repo, uploadedTemps);
           }
           if (cancelled) {
             clearActiveJob();
@@ -1384,6 +1596,8 @@
       els.token.value = storageGet(LS_TOKEN);
       if (!els.repo.value || !els.token.value) els.settings.open = true;
 
+      els.tabFile.addEventListener("click", () => setMode("file"));
+      els.tabUrl.addEventListener("click", () => setMode("url"));
       els.saveSettings.addEventListener("click", () => saveSettings(true));
       els.testConnection.addEventListener("click", testConnection);
       els.repo.addEventListener("change", () => saveSettings(false));
@@ -1400,21 +1614,30 @@
         const file = els.file.files[0];
         if (!file) {
           els.fileName.textContent = "اختر ملف PDF أو صورة";
-          els.fileMeta.textContent = "PDF · PNG · JPG · JPEG";
+          els.fileMeta.textContent = "PDF · PNG · JPG · JPEG (حتى 200 ميجابايت مع التقسيم التلقائي)";
           els.drop.classList.remove("has-file");
+          els.chunkHint.hidden = true;
           return;
         }
         if (!ALLOWED_FILE.test(file.name)) {
           els.file.value = "";
           els.drop.classList.remove("has-file");
           els.fileName.textContent = "اختر ملف PDF أو صورة";
-          els.fileMeta.textContent = "PDF · PNG · JPG · JPEG";
+          els.fileMeta.textContent = "PDF · PNG · JPG · JPEG (حتى 200 ميجابايت مع التقسيم التلقائي)";
+          els.chunkHint.hidden = true;
           setStatus("نوع الملف غير مدعوم. المسموح: PDF أو PNG أو JPG أو JPEG.", "error");
           return;
         }
         els.fileName.textContent = file.name;
         els.fileMeta.textContent = formatSize(file.size);
         els.drop.classList.add("has-file");
+        if (file.size > CHUNK_SIZE) {
+          const chunks = Math.ceil(file.size / CHUNK_SIZE);
+          els.chunkHint.textContent = "ملف كبير: سيُقسَّم تلقائيًا إلى " + chunks + " أجزاء أثناء الرفع (أو استخدم خيار «تحويل عبر رابط» لتوفير الوقت).";
+          els.chunkHint.hidden = false;
+        } else {
+          els.chunkHint.hidden = true;
+        }
       });
 
       els.drop.addEventListener("keydown", (event) => {
