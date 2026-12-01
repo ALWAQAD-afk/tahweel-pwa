@@ -24,6 +24,7 @@
       --accent-2: #0ea5e9;
       --success: #34d399;
       --danger: #fb7185;
+      --warn: #fbbf24;
       --radius: 18px;
     }
 
@@ -206,13 +207,22 @@
 
     .row-between {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
+      justify-content: space-between;
       gap: 12px;
       margin-top: 14px;
     }
 
+    .settings-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
     .hint {
-      flex: 1;
+      flex: 1 1 220px;
       margin: 0;
       color: var(--muted);
       font-size: .76rem;
@@ -229,6 +239,8 @@
     }
 
     .saved.show { opacity: 1; }
+    .saved.error { color: #fda4af; }
+    .saved.warn { color: var(--warn); }
 
     /* ---------- اختيار الملف ---------- */
 
@@ -405,6 +417,7 @@
 
     .status-text.error { color: #fda4af; }
     .status-text.ok { color: #6ee7b7; }
+    .status-text.warn { color: var(--warn); }
 
     /* ---------- النتائج ---------- */
 
@@ -528,7 +541,10 @@
 
         <div class="row-between">
           <p class="hint">يُحفظ في هذا المتصفح فقط (localStorage). استخدم Fine-grained PAT بصلاحيات محدودة.</p>
-          <button type="button" class="btn primary small" id="saveSettings">حفظ</button>
+          <div class="settings-actions">
+            <button type="button" class="btn ghost small" id="testConnection">اختبار الاتصال</button>
+            <button type="button" class="btn primary small" id="saveSettings">حفظ</button>
+          </div>
         </div>
         <p class="saved" id="savedMsg" role="status"></p>
       </div>
@@ -593,16 +609,22 @@
       const API = "https://api.github.com";
       const LS_REPO = "tahweel.repo";
       const LS_TOKEN = "tahweel.token";
+      const LS_ACTIVE_JOB = "tahweel.activeJob";
       const POLL_MS = 10000;
+      const MAX_POLL_MS = 30000;
       const MAX_WAIT_MS = 30 * 60 * 1000;
+      const DEFAULT_TIMEOUT_MS = 25000;
+      const TRANSFER_TIMEOUT_MS = 120000;
       const MAX_FILE_BYTES = 75 * 1024 * 1024;
       const ALLOWED_FILE = /\.(pdf|png|jpe?g)$/i;
+      const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504]);
 
       const els = {
         settings: $("#settings"),
         repo: $("#repo"),
         token: $("#token"),
         toggleToken: $("#toggleToken"),
+        testConnection: $("#testConnection"),
         saveSettings: $("#saveSettings"),
         savedMsg: $("#savedMsg"),
         drop: $("#drop"),
@@ -624,8 +646,27 @@
       let cancelled = false;
       let session = null;
       let savedTimer = null;
+      let wakeResolve = null;
 
       const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+      function waitOrWake(ms) {
+        return new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            wakeResolve = null;
+            resolve(false);
+          }, ms);
+          wakeResolve = () => {
+            clearTimeout(timer);
+            wakeResolve = null;
+            resolve(true);
+          };
+        });
+      }
+
+      function triggerWake() {
+        if (wakeResolve) wakeResolve();
+      }
 
       function storageGet(key) {
         try { return localStorage.getItem(key) || ""; } catch { return ""; }
@@ -633,6 +674,39 @@
 
       function storageSet(key, value) {
         try { localStorage.setItem(key, value); } catch { /* التخزين قد يكون معطلًا */ }
+      }
+
+      function storageRemove(key) {
+        try { localStorage.removeItem(key); } catch { /* تجاهل */ }
+      }
+
+      function saveActiveJob(job) {
+        try { storageSet(LS_ACTIVE_JOB, JSON.stringify(job)); } catch { /* تجاهل */ }
+      }
+
+      function loadActiveJob() {
+        try {
+          const raw = storageGet(LS_ACTIVE_JOB);
+          if (!raw) return null;
+          const job = JSON.parse(raw);
+          if (!job || !job.jobId || !job.repo || !job.branch || !job.formats) return null;
+          return job;
+        } catch {
+          return null;
+        }
+      }
+
+      function clearActiveJob() {
+        storageRemove(LS_ACTIVE_JOB);
+      }
+
+      function showSettingsFeedback(text, kind, persist) {
+        els.savedMsg.textContent = text;
+        els.savedMsg.className = "saved show" + (kind ? " " + kind : "");
+        clearTimeout(savedTimer);
+        if (!persist) {
+          savedTimer = setTimeout(() => els.savedMsg.classList.remove("show"), 3200);
+        }
       }
 
       function formatSize(bytes) {
@@ -680,8 +754,23 @@
         els.formats.disabled = value;
       }
 
+      function isTransientError(err) {
+        if (!err) return false;
+        if (err.isTimeout || err.isNetwork) return true;
+        return typeof err.status === "number" && RETRYABLE_STATUS.has(err.status);
+      }
+
       function describeError(err) {
         const message = String(err && err.message ? err.message : err);
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+          return "لا يوجد اتصال بالإنترنت حاليًا. تحقق من الشبكة ثم أعد المحاولة.";
+        }
+        if (err && err.isTimeout) {
+          return "انتهت مهلة الاتصال بخادم GitHub بسبب بطء الشبكة. أعد المحاولة.";
+        }
+        if (err && err.isNetwork) {
+          return "تعذّر الوصول إلى GitHub بسبب انقطاع مؤقت في الشبكة.";
+        }
         if (err && err.status === 401) {
           return "التوكن غير صالح أو منتهي الصلاحية. حدّثه من الإعدادات.";
         }
@@ -700,6 +789,12 @@
         if (err && err.status === 422) {
           return "رفض GitHub البيانات (422). " + message;
         }
+        if (err && err.status === 429) {
+          return "تم تجاوز حد الطلبات المؤقت في GitHub (429). انتظر لحظات ثم أعد المحاولة.";
+        }
+        if (err && err.status >= 500) {
+          return "خادم GitHub يواجه خطأ مؤقتًا (" + err.status + "). أعد المحاولة بعد قليل.";
+        }
         return message;
       }
 
@@ -716,43 +811,140 @@
         });
       }
 
+      async function fetchWithTimeout(url, options, timeoutMs) {
+        const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const limit = timeoutMs || DEFAULT_TIMEOUT_MS;
+        let timer = null;
+        if (controller) {
+          timer = setTimeout(() => controller.abort(), limit);
+        }
+        try {
+          return await fetch(url, Object.assign({}, options || {}, controller ? { signal: controller.signal } : {}));
+        } catch (err) {
+          if (err && err.name === "AbortError") {
+            const timeoutErr = new Error("انتهت مهلة الاتصال (" + Math.round(limit / 1000) + " ثانية).");
+            timeoutErr.isTimeout = true;
+            throw timeoutErr;
+          }
+          const netErr = new Error(err && err.message ? err.message : "خطأ في الشبكة");
+          netErr.isNetwork = true;
+          throw netErr;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+
+      function retryDelayMs(attempt, retryAfterHeader) {
+        if (retryAfterHeader) {
+          const sec = Number(retryAfterHeader);
+          if (!Number.isNaN(sec) && sec > 0) return Math.min(sec * 1000, 15000);
+        }
+        const base = 1000 * Math.pow(2, attempt);
+        const jitter = Math.floor(Math.random() * 400);
+        return Math.min(base + jitter, 10000);
+      }
+
       async function github(path, options) {
         const opts = options || {};
-        const token = session ? session.token : els.token.value.trim();
-        const res = await fetch(API + path, {
-          method: opts.method || "GET",
-          cache: "no-store",
-          headers: Object.assign({
-            Authorization: "Bearer " + token,
-            Accept: "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-          }, opts.headers || {}),
-          body: opts.body,
-        });
+        const token = opts.token || (session ? session.token : els.token.value.trim());
+        const retries = typeof opts.retries === "number" ? opts.retries : 2;
+        const timeoutMs = opts.timeoutMs || DEFAULT_TIMEOUT_MS;
+        let lastErr = null;
 
-        if (!res.ok) {
-          let detail = "";
+        for (let attempt = 0; attempt <= retries; attempt++) {
           try {
-            const data = await res.json();
-            if (data && data.message) detail = " — " + data.message;
-          } catch { /* ليس JSON */ }
-          const err = new Error("HTTP " + res.status + detail);
-          err.status = res.status;
-          throw err;
-        }
+            const res = await fetchWithTimeout(API + path, {
+              method: opts.method || "GET",
+              cache: "no-store",
+              headers: Object.assign({
+                Authorization: "Bearer " + token,
+                Accept: "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+              }, opts.headers || {}),
+              body: opts.body,
+            }, timeoutMs);
 
-        if (res.status === 204) return null;
-        return res.json();
+            if (!res.ok) {
+              let detail = "";
+              try {
+                const data = await res.json();
+                if (data && data.message) detail = " — " + data.message;
+              } catch { /* ليس JSON */ }
+              const err = new Error("HTTP " + res.status + detail);
+              err.status = res.status;
+
+              const canRetry = RETRYABLE_STATUS.has(res.status) || (opts.retryOnConflict && res.status === 409);
+              if (canRetry && attempt < retries) {
+                await sleep(retryDelayMs(attempt, res.headers.get("Retry-After")));
+                continue;
+              }
+              throw err;
+            }
+
+            if (res.status === 204) return null;
+            return res.json();
+          } catch (err) {
+            lastErr = err;
+            if ((err.isTimeout || err.isNetwork) && attempt < retries) {
+              await sleep(retryDelayMs(attempt));
+              continue;
+            }
+            throw err;
+          }
+        }
+        throw lastErr;
       }
 
       function saveSettings(showFeedback) {
         storageSet(LS_REPO, els.repo.value.trim());
         storageSet(LS_TOKEN, els.token.value.trim());
         if (showFeedback) {
-          els.savedMsg.textContent = "تم الحفظ في هذا المتصفح.";
-          els.savedMsg.classList.add("show");
-          clearTimeout(savedTimer);
-          savedTimer = setTimeout(() => els.savedMsg.classList.remove("show"), 2200);
+          showSettingsFeedback("تم الحفظ في هذا المتصفح.");
+        }
+      }
+
+      async function testConnection() {
+        const repo = els.repo.value.trim();
+        const token = els.token.value.trim();
+
+        if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+          showSettingsFeedback("أدخل اسم المستودع بالصيغة username/repo أولًا.", "error", true);
+          return;
+        }
+        if (!token) {
+          showSettingsFeedback("أدخل GitHub PAT Token أولًا.", "error", true);
+          return;
+        }
+
+        els.testConnection.disabled = true;
+        els.testConnection.textContent = "جارٍ الاختبار...";
+        showSettingsFeedback("جارٍ فحص الاتصال بالمستودع وسير العمل...", "warn", true);
+
+        try {
+          saveSettings(false);
+          const repoInfo = await github("/repos/" + repo, { token: token, retries: 1 });
+          const branch = repoInfo.default_branch || "main";
+          let workflowNote = "";
+          try {
+            await github("/repos/" + repo + "/actions/workflows/convert.yml", { token: token, retries: 1 });
+            workflowNote = " وسير العمل convert.yml جاهز.";
+          } catch (wfErr) {
+            if (wfErr && wfErr.status === 404) {
+              showSettingsFeedback("تم الاتصال بالمستودع، لكن ملف convert.yml غير موجود على الفرع " + branch + ".", "error", true);
+              return;
+            }
+            if (wfErr && wfErr.status === 403) {
+              showSettingsFeedback("تم الاتصال بالمستودع، لكن التوكن يفتقر لصلاحية Actions.", "error", true);
+              return;
+            }
+            throw wfErr;
+          }
+          showSettingsFeedback("الاتصال سليم (الفرع: " + branch + ")" + workflowNote, "", true);
+        } catch (err) {
+          showSettingsFeedback("فشل الاتصال: " + describeError(err), "error", true);
+        } finally {
+          els.testConnection.disabled = false;
+          els.testConnection.textContent = "اختبار الاتصال";
         }
       }
 
@@ -795,6 +987,38 @@
         els.results.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
 
+      async function fetchBlobWithRetry(url, options, retries) {
+        let lastErr = null;
+        for (let attempt = 0; attempt <= retries; attempt++) {
+          try {
+            const res = await fetchWithTimeout(url, options, TRANSFER_TIMEOUT_MS);
+            if (!res.ok) {
+              let detail = "";
+              try {
+                const data = await res.json();
+                if (data && data.message) detail = " — " + data.message;
+              } catch { /* ليس JSON */ }
+              const err = new Error("HTTP " + res.status + detail);
+              err.status = res.status;
+              if (RETRYABLE_STATUS.has(res.status) && attempt < retries) {
+                await sleep(retryDelayMs(attempt, res.headers.get("Retry-After")));
+                continue;
+              }
+              throw err;
+            }
+            return await res.blob();
+          } catch (err) {
+            lastErr = err;
+            if ((err.isTimeout || err.isNetwork) && attempt < retries) {
+              await sleep(retryDelayMs(attempt));
+              continue;
+            }
+            throw err;
+          }
+        }
+        throw lastErr;
+      }
+
       async function downloadOutput(item, btn, repo, branch) {
         const token = els.token.value.trim();
         if (!token) {
@@ -818,42 +1042,31 @@
             return;
           }
 
-          let blob;
+          let blob = null;
 
-          // الرابط الخام يعمل للمستودعات العامة ويتفادى إعادة توجيه Contents API.
+          // نجرب الرابط الخام أولًا للمستودعات العامة، ومع أي فشل ننتقل تلقائيًا إلى Contents API.
           if (item.download_url) {
-            const rawRes = await fetch(item.download_url, { cache: "no-store" });
-            if (!rawRes.ok) {
-              const err = new Error("HTTP " + rawRes.status);
-              err.status = rawRes.status;
-              throw err;
+            try {
+              blob = await fetchBlobWithRetry(item.download_url, { cache: "no-store" }, 1);
+            } catch {
+              blob = null;
             }
-            blob = await rawRes.blob();
-          } else {
+          }
+
+          if (!blob) {
             const encodedPath = (item.path || "").split("/").map(encodeURIComponent).join("/");
-            const res = await fetch(
+            blob = await fetchBlobWithRetry(
               API + "/repos/" + repo + "/contents/" + encodedPath + "?ref=" + encodeURIComponent(branch),
               {
+                cache: "no-store",
                 headers: {
                   Authorization: "Bearer " + token,
                   Accept: "application/vnd.github.raw+json",
                   "X-GitHub-Api-Version": "2022-11-28",
                 },
-              }
+              },
+              2
             );
-
-            if (!res.ok) {
-              let detail = "";
-              try {
-                const data = await res.json();
-                if (data && data.message) detail = " — " + data.message;
-              } catch { /* ليس JSON */ }
-              const err = new Error("HTTP " + res.status + detail);
-              err.status = res.status;
-              throw err;
-            }
-
-            blob = await res.blob();
           }
 
           const url = URL.createObjectURL(blob);
@@ -870,6 +1083,170 @@
         } finally {
           btn.disabled = false;
           btn.textContent = original;
+        }
+      }
+
+      async function pollJob(job) {
+        const repo = job.repo;
+        const branch = job.branch;
+        const jobId = job.jobId;
+        const formats = job.formats;
+        const startedAt = job.startedAt || Date.now();
+        const extensions = formats.split(",").map((f) => "." + f.trim().toLowerCase());
+        const outputsApiPath = "/repos/" + repo + "/contents/outputs/" + encodeURIComponent(jobId) + "?ref=" + encodeURIComponent(branch);
+        const runsApiPath = "/repos/" + repo + "/actions/workflows/convert.yml/runs?event=workflow_dispatch&per_page=20";
+
+        let run = job.runId ? { id: job.runId, status: "in_progress" } : null;
+        let outputsSeenAt = 0;
+        let lastPollAt = 0;
+        let consecutiveErrors = 0;
+
+        setStep(4);
+
+        while (true) {
+          if (cancelled) throw new Error("تم إيقاف الانتظار يدويًا.");
+
+          const now = Date.now();
+          const elapsedMs = now - startedAt;
+          if (elapsedMs > MAX_WAIT_MS) {
+            clearActiveJob();
+            throw new Error("انتهت مدة الانتظار (30 دقيقة) دون ظهور المخرجات. راجع سجل Actions.");
+          }
+
+          const pollInterval = consecutiveErrors > 0
+            ? Math.min(MAX_POLL_MS, Math.round(POLL_MS * Math.pow(1.5, consecutiveErrors)))
+            : POLL_MS;
+
+          if (now - lastPollAt >= pollInterval) {
+            if (typeof navigator !== "undefined" && navigator.onLine === false) {
+              setStatus("انقطع الاتصال بالإنترنت — بانتظار عودة الشبكة... (" + Math.floor(elapsedMs / 1000) + " ثانية)", "warn");
+              await waitOrWake(2000);
+              continue;
+            }
+
+            lastPollAt = Date.now();
+            try {
+              // تتبّع حالة التشغيل لمعرفة الفشل مبكرًا بدل انتظار 30 دقيقة.
+              try {
+                if (!run) {
+                  const runsRes = await github(runsApiPath, { retries: 1 });
+                  const list = (runsRes && runsRes.workflow_runs) || [];
+                  run = list.find((r) => String(r.display_title || r.name || "").includes(jobId)) || null;
+                  if (run && run.id) {
+                    job.runId = run.id;
+                    saveActiveJob(job);
+                  }
+                } else if (run.status !== "completed") {
+                  run = await github("/repos/" + repo + "/actions/runs/" + run.id, { retries: 1 });
+                }
+              } catch (runErr) {
+                // غياب صلاحية Actions أو خطأ شبكة عابر لا يوقف متابعة المخرجات.
+                if (!runErr || (runErr.status !== 404 && runErr.status !== 403 && !isTransientError(runErr))) {
+                  throw runErr;
+                }
+              }
+
+              let items = [];
+              try {
+                const res = await github(outputsApiPath, { retries: 1 });
+                if (Array.isArray(res)) items = res;
+              } catch (pollErr) {
+                if (!pollErr || pollErr.status !== 404) throw pollErr;
+              }
+
+              consecutiveErrors = 0;
+
+              const outputs = items.filter((item) => {
+                if (!item || item.type !== "file") return false;
+                const name = (item.name || "").toLowerCase();
+                return extensions.some((ext) => name.endsWith(ext));
+              });
+
+              if (outputs.length > 0 && !outputsSeenAt) outputsSeenAt = Date.now();
+
+              const allReady = outputs.length > 0 && extensions.every((ext) =>
+                outputs.some((item) => (item.name || "").toLowerCase().endsWith(ext))
+              );
+              const runCompleted = !!run && run.status === "completed";
+              const runFailed = runCompleted && run.conclusion !== "success";
+              // نعرض ما توفّر إذا اكتمل التشغيل أو مرّ وقت كافٍ بعد ظهور أول ملف.
+              const settled = outputs.length > 0 &&
+                (allReady || runCompleted || Date.now() - outputsSeenAt > 90000);
+
+              if (runFailed && outputs.length === 0) {
+                clearActiveJob();
+                throw new Error(
+                  "فشل سير العمل (" + (run.conclusion || "unknown") + "). راجع السجل: " + (run.html_url || "Actions")
+                );
+              }
+
+              if (settled) {
+                clearActiveJob();
+                completeSteps();
+                const label = allReady ? "اكتمل التحويل" : "اكتمل سير العمل";
+                setStatus(label + ". عدد الملفات: " + outputs.length + ".", "ok");
+                renderResults(outputs, repo, branch);
+                return;
+              }
+            } catch (err) {
+              if (isTransientError(err)) {
+                consecutiveErrors = Math.min(consecutiveErrors + 1, 5);
+                setStatus(
+                  "تذبذب مؤقت في الاتصال — جارٍ إعادة المحاولة تلقائيًا... (" + Math.floor(elapsedMs / 1000) + " ثانية)",
+                  "warn"
+                );
+              } else {
+                clearActiveJob();
+                throw err;
+              }
+            }
+          }
+
+          if (consecutiveErrors === 0) {
+            const stateHint = run && run.status === "queued"
+              ? "في قائمة الانتظار..."
+              : run && run.status === "in_progress"
+                ? "جارٍ التحويل..."
+                : "بانتظار المخرجات...";
+            const namePrefix = job.fileName ? ("(" + job.fileName + ") ") : "";
+            setStatus(namePrefix + stateHint + " " + Math.floor((Date.now() - startedAt) / 1000) + " ثانية");
+          }
+
+          const woke = await waitOrWake(1000);
+          if (woke) lastPollAt = 0;
+        }
+      }
+
+      async function resumeSavedJob() {
+        const saved = loadActiveJob();
+        if (!saved) return;
+
+        const token = els.token.value.trim();
+        if (!token || Date.now() - (saved.startedAt || 0) > MAX_WAIT_MS) {
+          clearActiveJob();
+          return;
+        }
+
+        session = { repo: saved.repo, token: token };
+        cancelled = false;
+        setBusy(true);
+        resetSteps();
+        els.results.hidden = true;
+        els.resultsList.replaceChildren();
+        setStatus("استئناف متابعة العملية السابقة" + (saved.fileName ? " (" + saved.fileName + ")" : "") + "...");
+
+        try {
+          await pollJob(saved);
+        } catch (err) {
+          if (cancelled) {
+            clearActiveJob();
+            setStatus("تم إيقاف الانتظار. قد يكمل سير العمل في الخلفية.", "error");
+          } else {
+            setStatus("تعذّر إكمال العملية: " + describeError(err), "error");
+          }
+        } finally {
+          setBusy(false);
+          session = null;
         }
       }
 
@@ -931,6 +1308,9 @@
           const uploadRes = await github("/repos/" + repo + "/contents/" + encodedPath, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
+            timeoutMs: TRANSFER_TIMEOUT_MS,
+            retries: 2,
+            retryOnConflict: true,
             body: JSON.stringify({
               message: "chore: upload temp file " + jobId,
               content: base64Content,
@@ -946,6 +1326,7 @@
           await github("/repos/" + repo + "/actions/workflows/convert.yml/dispatches", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            retries: 2,
             body: JSON.stringify({
               ref: branch,
               inputs: {
@@ -957,92 +1338,26 @@
           });
           uploadedTemp = null;
 
-          setStep(4);
+          const activeJob = {
+            jobId: jobId,
+            repo: repo,
+            branch: branch,
+            formats: formats,
+            fileName: file.name,
+            startedAt: Date.now(),
+            runId: null,
+          };
+          saveActiveJob(activeJob);
+
           setStatus("تم تشغيل سير العمل. بانتظار المخرجات...");
-
-          const extensions = formats.split(",").map((f) => "." + f.trim().toLowerCase());
-          const outputsApiPath = "/repos/" + repo + "/contents/outputs/" + encodeURIComponent(jobId) + "?ref=" + encodeURIComponent(branch);
-          const runsApiPath = "/repos/" + repo + "/actions/workflows/convert.yml/runs?event=workflow_dispatch&per_page=20";
-          const startedAt = Date.now();
-          let lastPoll = 0;
-          let run = null;
-          let outputsSeenAt = 0;
-
-          while (true) {
-            if (cancelled) throw new Error("تم إيقاف الانتظار يدويًا.");
-
-            await sleep(1000);
-            const elapsedMs = Date.now() - startedAt;
-
-            if (elapsedMs - lastPoll >= POLL_MS) {
-              lastPoll = elapsedMs;
-
-              // تتبّع حالة التشغيل لمعرفة الفشل مبكرًا بدل انتظار 30 دقيقة.
-              try {
-                if (!run) {
-                  const runsRes = await github(runsApiPath);
-                  const list = (runsRes && runsRes.workflow_runs) || [];
-                  run = list.find((r) => String(r.display_title || r.name || "").includes(jobId)) || null;
-                } else if (run.status !== "completed") {
-                  run = await github("/repos/" + repo + "/actions/runs/" + run.id);
-                }
-              } catch (runErr) {
-                // غياب صلاحية Actions لا يمنع متابعة المخرجات.
-                if (!runErr || (runErr.status !== 404 && runErr.status !== 403)) throw runErr;
-              }
-
-              let items = [];
-              try {
-                const res = await github(outputsApiPath);
-                if (Array.isArray(res)) items = res;
-              } catch (pollErr) {
-                if (!pollErr || pollErr.status !== 404) throw pollErr;
-              }
-
-              const outputs = items.filter((item) => {
-                if (!item || item.type !== "file") return false;
-                const name = (item.name || "").toLowerCase();
-                return extensions.some((ext) => name.endsWith(ext));
-              });
-
-              if (outputs.length > 0 && !outputsSeenAt) outputsSeenAt = Date.now();
-
-              const allReady = outputs.length > 0 && extensions.every((ext) =>
-                outputs.some((item) => (item.name || "").toLowerCase().endsWith(ext))
-              );
-              const runCompleted = !!run && run.status === "completed";
-              const runFailed = runCompleted && run.conclusion !== "success";
-              // نعرض ما توفّر إذا اكتمل التشغيل أو مرّ وقت كافٍ بعد ظهور أول ملف.
-              const settled = outputs.length > 0 &&
-                (allReady || runCompleted || Date.now() - outputsSeenAt > 90000);
-
-              if (runFailed && outputs.length === 0) {
-                throw new Error(
-                  "فشل سير العمل (" + (run.conclusion || "unknown") + "). راجع السجل: " + (run.html_url || "Actions")
-                );
-              }
-
-              if (settled) {
-                completeSteps();
-                const label = allReady ? "اكتمل التحويل" : "اكتمل سير العمل";
-                setStatus(label + ". عدد الملفات: " + outputs.length + ".", "ok");
-                renderResults(outputs, repo, branch);
-                return;
-              }
-            }
-
-            if (elapsedMs > MAX_WAIT_MS) {
-              throw new Error("انتهت مدة الانتظار (30 دقيقة) دون ظهور المخرجات. راجع سجل Actions.");
-            }
-
-            setStatus("بانتظار المخرجات... " + Math.floor(elapsedMs / 1000) + " ثانية");
-          }
+          await pollJob(activeJob);
         } catch (err) {
           if (uploadedTemp) {
             try {
               await github("/repos/" + repo + "/contents/" + uploadedTemp.encodedPath, {
                 method: "DELETE",
                 headers: { "Content-Type": "application/json" },
+                retries: 1,
                 body: JSON.stringify({
                   message: "chore: cleanup temp file " + uploadedTemp.jobId,
                   sha: uploadedTemp.sha,
@@ -1052,6 +1367,7 @@
             } catch { /* تجاهل تعذر الحذف الاحتياطي */ }
           }
           if (cancelled) {
+            clearActiveJob();
             setStatus("تم إيقاف الانتظار. قد يكمل سير العمل في الخلفية.", "error");
           } else {
             setStatus("تعذّر إكمال العملية: " + describeError(err), "error");
@@ -1069,6 +1385,7 @@
       if (!els.repo.value || !els.token.value) els.settings.open = true;
 
       els.saveSettings.addEventListener("click", () => saveSettings(true));
+      els.testConnection.addEventListener("click", testConnection);
       els.repo.addEventListener("change", () => saveSettings(false));
       els.token.addEventListener("change", () => saveSettings(false));
 
@@ -1113,7 +1430,18 @@
         cancelled = true;
         els.cancelBtn.disabled = true;
         els.cancelBtn.textContent = "جارٍ الإيقاف...";
+        triggerWake();
       });
+
+      window.addEventListener("online", () => {
+        if (busy) triggerWake();
+      });
+
+      document.addEventListener("visibilitychange", () => {
+        if (busy && document.visibilityState === "visible") triggerWake();
+      });
+
+      resumeSavedJob();
     })();
   </script>
 </body>
