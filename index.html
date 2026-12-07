@@ -717,6 +717,10 @@
       const MAX_FILE_BYTES = 200 * 1024 * 1024;
       const ALLOWED_FILE = /\.(pdf|png|jpe?g)$/i;
       const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504]);
+      const UPLOAD_CONCURRENCY = 3;
+      const FAST_POLL_MS = 2000;
+      const FAST_POLL_WINDOW_MS = 2 * 60 * 1000;
+      const OUTPUTS_POLL_EVERY = 5;
 
       const els = {
         settings: $("#settings"),
@@ -756,6 +760,19 @@
       let mode = "file";
 
       const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+      async function mapLimit(items, limit, fn) {
+        const results = new Array(items.length);
+        let next = 0;
+        const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+          while (next < items.length) {
+            const index = next++;
+            results[index] = await fn(items[index], index);
+          }
+        });
+        await Promise.all(workers);
+        return results;
+      }
 
       function waitOrWake(ms) {
         return new Promise((resolve) => {
@@ -1221,6 +1238,7 @@
         let outputsSeenAt = 0;
         let lastPollAt = 0;
         let consecutiveErrors = 0;
+        let pollCount = 0;
 
         setStep(4);
 
@@ -1236,7 +1254,7 @@
 
           const pollInterval = consecutiveErrors > 0
             ? Math.min(MAX_POLL_MS, Math.round(POLL_MS * Math.pow(1.5, consecutiveErrors)))
-            : POLL_MS;
+            : (elapsedMs < FAST_POLL_WINDOW_MS ? FAST_POLL_MS : POLL_MS);
 
           if (now - lastPollAt >= pollInterval) {
             if (typeof navigator !== "undefined" && navigator.onLine === false) {
@@ -1246,6 +1264,7 @@
             }
 
             lastPollAt = Date.now();
+            pollCount++;
             try {
               // تتبّع حالة التشغيل لمعرفة الفشل مبكرًا بدل انتظار 30 دقيقة.
               try {
@@ -1268,11 +1287,16 @@
               }
 
               let items = [];
-              try {
-                const res = await github(outputsApiPath, { retries: 1 });
-                if (Array.isArray(res)) items = res;
-              } catch (pollErr) {
-                if (!pollErr || pollErr.status !== 404) throw pollErr;
+              // لا نستدعي واجهة المخرجات كل دورة: يكفي عند اكتمال التشغيل أو كل بضع دورات،
+              // حتى لا يستهلك الاستطلاع السريع حد الطلبات.
+              const wantsOutputs = !run || run.status === "completed" || pollCount % OUTPUTS_POLL_EVERY === 0;
+              if (wantsOutputs) {
+                try {
+                  const res = await github(outputsApiPath, { retries: 1 });
+                  if (Array.isArray(res)) items = res;
+                } catch (pollErr) {
+                  if (!pollErr || pollErr.status !== 404) throw pollErr;
+                }
               }
 
               consecutiveErrors = 0;
@@ -1371,22 +1395,64 @@
         }
       }
 
-      async function cleanupUploadedTemps(repo, uploadedTemps) {
-        for (let i = uploadedTemps.length - 1; i >= 0; i--) {
-          const item = uploadedTemps[i];
+      async function commitChanges(repo, branch, message, adds, removes) {
+        const encodedBranch = branch.split("/").map(encodeURIComponent).join("/");
+
+        const uploaded = await mapLimit(adds || [], UPLOAD_CONCURRENCY, async (file) => {
+          const res = await github("/repos/" + repo + "/git/blobs", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            timeoutMs: TRANSFER_TIMEOUT_MS,
+            retries: 2,
+            body: JSON.stringify({ content: file.base64, encoding: "base64" }),
+          });
+          return { path: file.path, sha: res.sha };
+        });
+
+        const entries = uploaded
+          .map((blob) => ({ path: blob.path, mode: "100644", type: "blob", sha: blob.sha }))
+          .concat((removes || []).map((path) => ({ path: path, mode: "100644", type: "blob", sha: null })));
+
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const ref = await github("/repos/" + repo + "/git/ref/heads/" + encodedBranch, { retries: 1 });
+          const parent = ref.object.sha;
+          const parentCommit = await github("/repos/" + repo + "/git/commits/" + parent, { retries: 1 });
+          const tree = await github("/repos/" + repo + "/git/trees", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            retries: 1,
+            body: JSON.stringify({ base_tree: parentCommit.tree.sha, tree: entries }),
+          });
+          const commit = await github("/repos/" + repo + "/git/commits", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            retries: 1,
+            body: JSON.stringify({ message: message, tree: tree.sha, parents: [parent] }),
+          });
+
           try {
-            await github("/repos/" + repo + "/contents/" + item.encodedPath, {
-              method: "DELETE",
+            await github("/repos/" + repo + "/git/refs/heads/" + encodedBranch, {
+              method: "PATCH",
               headers: { "Content-Type": "application/json" },
-              retries: 1,
-              body: JSON.stringify({
-                message: "chore: cleanup temp file " + item.jobId,
-                sha: item.sha,
-                branch: item.branch,
-              }),
+              retries: 0,
+              body: JSON.stringify({ sha: commit.sha, force: false }),
             });
-          } catch { /* تجاهل تعذر الحذف الاحتياطي */ }
+            return commit.sha;
+          } catch (err) {
+            if (attempt < 3 && (err.status === 409 || err.status === 422)) {
+              await sleep(1000 * (attempt + 1));
+              continue;
+            }
+            throw err;
+          }
         }
+      }
+
+      async function cleanupUploadedTemps(repo, branch, uploadedTemps) {
+        if (!uploadedTemps.length) return;
+        try {
+          await commitChanges(repo, branch, "chore: cleanup temp files", [], uploadedTemps);
+        } catch { /* تجاهل تعذر الحذف الاحتياطي */ }
       }
 
       async function start() {
@@ -1439,12 +1505,14 @@
         els.resultsList.replaceChildren();
 
         const uploadedTemps = [];
+        let uploadBranch = "";
 
         try {
           setStep(1);
           setStatus("جارٍ التحقق من المستودع...");
           const repoInfo = await github("/repos/" + repo);
           const branch = repoInfo.default_branch || "main";
+          uploadBranch = branch;
           const jobId = Date.now() + "-" + Math.random().toString(36).slice(2, 8);
 
           let dispatchInputs;
@@ -1473,37 +1541,23 @@
 
             if (file.size > CHUNK_SIZE) {
               const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
-              for (let i = 0; i < totalChunks; i++) {
-                if (cancelled) throw new Error("تم إيقاف العملية يدويًا.");
-                const partName = "part-" + String(i).padStart(3, "0");
-                const encodedPartPath = "tmp/" + encodeURIComponent(jobId) + "/" + partName;
-                const percent = Math.round(((i + 1) / totalChunks) * 100);
-                setStatus("جارٍ رفع الجزء " + (i + 1) + " من " + totalChunks + " (" + percent + "%)...");
-
-                const chunk = file.slice(i * CHUNK_SIZE, Math.min((i + 1) * CHUNK_SIZE, file.size));
-                const base64Chunk = await blobToBase64(chunk);
-
-                const uploadRes = await github("/repos/" + repo + "/contents/" + encodedPartPath, {
-                  method: "PUT",
-                  headers: { "Content-Type": "application/json" },
-                  timeoutMs: TRANSFER_TIMEOUT_MS,
-                  retries: 2,
-                  retryOnConflict: true,
-                  body: JSON.stringify({
-                    message: "chore: upload temp chunk " + jobId + " (" + (i + 1) + "/" + totalChunks + ")",
-                    content: base64Chunk,
-                    branch: branch,
-                  }),
-                });
-                if (uploadRes && uploadRes.content && uploadRes.content.sha) {
-                  uploadedTemps.push({
-                    encodedPath: encodedPartPath,
-                    sha: uploadRes.content.sha,
-                    branch: branch,
-                    jobId: jobId,
-                  });
+              let uploadedChunks = 0;
+              const chunkPayloads = await mapLimit(
+                Array.from({ length: totalChunks }, (_, i) => i),
+                UPLOAD_CONCURRENCY,
+                async (i) => {
+                  if (cancelled) throw new Error("تم إيقاف العملية يدويًا.");
+                  const partName = "part-" + String(i).padStart(3, "0");
+                  const chunk = file.slice(i * CHUNK_SIZE, Math.min((i + 1) * CHUNK_SIZE, file.size));
+                  const base64Chunk = await blobToBase64(chunk);
+                  uploadedChunks++;
+                  const percent = Math.round((uploadedChunks / totalChunks) * 100);
+                  setStatus("جارٍ رفع الأجزاء (" + uploadedChunks + " من " + totalChunks + "، " + percent + "%)...");
+                  return { path: "tmp/" + jobId + "/" + partName, base64: base64Chunk };
                 }
-              }
+              );
+              await commitChanges(repo, branch, "chore: upload temp chunks " + jobId, chunkPayloads, []);
+              uploadedTemps.push(...chunkPayloads.map((payload) => payload.path));
 
               dispatchInputs = {
                 job_id: jobId,
@@ -1514,29 +1568,12 @@
               };
             } else {
               setStatus("قراءة الملف ورفعه مؤقتًا إلى المستودع...");
-              const encodedPath = "tmp/" + encodeURIComponent(jobId) + "/" + encodeURIComponent(safeName);
               const base64Content = await blobToBase64(file);
-
-              const uploadRes = await github("/repos/" + repo + "/contents/" + encodedPath, {
-                method: "PUT",
-                headers: { "Content-Type": "application/json" },
-                timeoutMs: TRANSFER_TIMEOUT_MS,
-                retries: 2,
-                retryOnConflict: true,
-                body: JSON.stringify({
-                  message: "chore: upload temp file " + jobId,
-                  content: base64Content,
-                  branch: branch,
-                }),
-              });
-              if (uploadRes && uploadRes.content && uploadRes.content.sha) {
-                uploadedTemps.push({
-                  encodedPath: encodedPath,
-                  sha: uploadRes.content.sha,
-                  branch: branch,
-                  jobId: jobId,
-                });
-              }
+              const tempPath = "tmp/" + jobId + "/" + safeName;
+              await commitChanges(repo, branch, "chore: upload temp file " + jobId, [
+                { path: tempPath, base64: base64Content },
+              ], []);
+              uploadedTemps.push(tempPath);
 
               dispatchInputs = {
                 job_id: jobId,
@@ -1576,7 +1613,7 @@
           await pollJob(activeJob);
         } catch (err) {
           if (uploadedTemps.length > 0) {
-            await cleanupUploadedTemps(repo, uploadedTemps);
+            await cleanupUploadedTemps(repo, uploadBranch, uploadedTemps);
           }
           if (cancelled) {
             clearActiveJob();
