@@ -33,6 +33,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: convert-${{ inputs.job_id }}
+  cancel-in-progress: false
+
 jobs:
   convert:
     runs-on: ubuntu-latest
@@ -276,7 +280,7 @@ jobs:
               done
 
               export API GH_TOKEN ENCODED_REF
-              xargs -a /tmp/chunks_jobs.tsv -P 6 -n 2 bash -c '
+              xargs -a /tmp/chunks_jobs.tsv -P 8 -n 2 bash -c '
                 set -euo pipefail
                 enc_part="$1"
                 part_name="$2"
@@ -340,72 +344,80 @@ jobs:
 
           ls -la work
 
-      - name: رفع المخرجات إلى مجلد outputs عبر Contents API
+      - name: رفع المخرجات إلى مجلد outputs عبر Git Data API (commit واحد)
         run: |
           set -euo pipefail
-          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
-          AUTH=(
-            -H "Authorization: Bearer ${GH_TOKEN}"
-            -H "Accept: application/vnd.github+json"
-            -H "X-GitHub-Api-Version: 2022-11-28"
+          python3 - <<'PY'
+          import base64, json, os, sys, time, urllib.error, urllib.parse, urllib.request
+          from concurrent.futures import ThreadPoolExecutor
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          branch = os.environ["GITHUB_REF_NAME"]
+          job_id = os.environ["JOB_ID"]
+          token = os.environ["GH_TOKEN"]
+          api = "https://api.github.com/repos/" + repo
+
+          def request(method, path, payload=None):
+              data = json.dumps(payload).encode("utf-8") if payload is not None else None
+              req = urllib.request.Request(
+                  api + path,
+                  data=data,
+                  method=method,
+                  headers={
+                      "Authorization": "Bearer " + token,
+                      "Accept": "application/vnd.github+json",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                      "Content-Type": "application/json",
+                      "User-Agent": "tahweel-pwa",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=180) as resp:
+                  body = resp.read()
+                  return json.loads(body) if body else None
+
+          files = sorted(
+              f for f in os.listdir("work")
+              if os.path.isfile(os.path.join("work", f))
           )
+          if not files:
+              print("لم تنتج الأداة أي ملفات في work/.", file=sys.stderr)
+              sys.exit(1)
 
-          shopt -s nullglob
-          files=(work/*)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "لم تنتج الأداة أي ملفات في work/." >&2
-            exit 1
-          fi
+          def upload_blob(name):
+              with open(os.path.join("work", name), "rb") as fh:
+                  content = base64.b64encode(fh.read()).decode("ascii")
+              sha = request("POST", "/git/blobs", {"content": content, "encoding": "base64"})["sha"]
+              print("رفع:", name)
+              return {"path": "outputs/" + job_id + "/" + name, "mode": "100644", "type": "blob", "sha": sha}
 
-          for f in "${files[@]}"; do
-            name="$(basename "$f")"
-            encoded="$(jq -rn --arg v "$name" '$v|@uri')"
-            echo "رفع: outputs/${JOB_ID}/${name}"
+          with ThreadPoolExecutor(max_workers=4) as pool:
+              entries = list(pool.map(upload_blob, files))
 
-            base64 -w0 "$f" > /tmp/output.b64
-            jq -n \
-              --arg msg "chore: add output ${JOB_ID}/${name}" \
-              --arg branch "$GITHUB_REF_NAME" \
-              --rawfile content /tmp/output.b64 \
-              '{message: $msg, branch: $branch, content: $content}' \
-              > /tmp/upload_payload.json
+          ref_path = "/git/ref/heads/" + urllib.parse.quote(branch, safe="/")
+          update_path = "/git/refs/heads/" + urllib.parse.quote(branch, safe="/")
+          for attempt in range(4):
+              parent = request("GET", ref_path)["object"]["sha"]
+              base_tree = request("GET", "/git/commits/" + parent)["tree"]["sha"]
+              tree = request("POST", "/git/trees", {"base_tree": base_tree, "tree": entries})["sha"]
+              commit = request("POST", "/git/commits", {
+                  "message": "chore: add outputs for " + job_id,
+                  "tree": tree,
+                  "parents": [parent],
+              })["sha"]
+              try:
+                  request("PATCH", update_path, {"sha": commit, "force": False})
+                  print("تم رفع المخرجات في commit واحد:", commit)
+                  break
+              except urllib.error.HTTPError as err:
+                  if err.code in (409, 422) and attempt < 3:
+                      time.sleep(1 + attempt)
+                      continue
+                  raise
+          else:
+              sys.exit(1)
+          PY
 
-            # إن كان الملف موجودًا مسبقًا (إعادة محاولة) نضيف sha لتحديثه بدل رفض الطلب.
-            EXISTING_SHA="$(curl -sS --retry 3 --retry-delay 2 \
-              "${AUTH[@]}" \
-              "${API}/contents/outputs/${JOB_ID}/${encoded}?ref=${GITHUB_REF_NAME}" \
-              | jq -r '.sha // empty' 2>/dev/null || true)"
-            if [ -n "$EXISTING_SHA" ]; then
-              jq --arg sha "$EXISTING_SHA" '. + {sha: $sha}' \
-                /tmp/upload_payload.json > /tmp/upload_payload.tmp
-              mv /tmp/upload_payload.tmp /tmp/upload_payload.json
-            fi
-
-            uploaded=false
-            for attempt in 1 2 3; do
-              STATUS="$(curl -sS -o /tmp/up_resp.json -w '%{http_code}' -X PUT \
-                "${AUTH[@]}" \
-                -H "Content-Type: application/json" \
-                --data-binary @/tmp/upload_payload.json \
-                "${API}/contents/outputs/${JOB_ID}/${encoded}")"
-
-              if [ "$STATUS" = "200" ] || [ "$STATUS" = "201" ]; then
-                uploaded=true
-                break
-              fi
-              echo "محاولة رفع المخرج (${attempt}) أعادت HTTP ${STATUS}" >&2
-              cat /tmp/up_resp.json >&2 || true
-              sleep 2
-            done
-
-            rm -f /tmp/upload_payload.json /tmp/output.b64
-            if [ "$uploaded" != "true" ]; then
-              echo "تعذّر رفع المخرج: $name" >&2
-              exit 1
-            fi
-          done
-
-      - name: حذف الملفات المؤقتة من المستودع
+      - name: حذف الملفات المؤقتة من المستودع (commit واحد)
         if: always()
         run: |
           set -euo pipefail
@@ -414,46 +426,66 @@ jobs:
             exit 0
           fi
 
-          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
-          AUTH=(
-            -H "Authorization: Bearer ${GH_TOKEN}"
-            -H "Accept: application/vnd.github+json"
-            -H "X-GitHub-Api-Version: 2022-11-28"
-          )
+          python3 - <<'PY'
+          import json, os, sys, time, urllib.error, urllib.parse, urllib.request
 
-          FAILED=0
-          while IFS=$'\t' read -r ENC_PATH SHA RAW_PATH; do
-            [ -z "$ENC_PATH" ] && continue
-            BODY="$(jq -n \
-              --arg msg "chore: remove temp file ${RAW_PATH}" \
-              --arg sha "$SHA" \
-              --arg branch "$GITHUB_REF_NAME" \
-              '{message: $msg, sha: $sha, branch: $branch}')"
+          repo = os.environ["GITHUB_REPOSITORY"]
+          branch = os.environ["GITHUB_REF_NAME"]
+          token = os.environ["GH_TOKEN"]
+          api = "https://api.github.com/repos/" + repo
 
-            deleted=false
-            for attempt in 1 2 3; do
-              STATUS="$(curl -sS -o /tmp/del_resp.json -w '%{http_code}' -X DELETE \
-                "${AUTH[@]}" \
-                -H "Content-Type: application/json" \
-                -d "$BODY" \
-                "${API}/contents/${ENC_PATH}")"
+          def request(method, path, payload=None):
+              data = json.dumps(payload).encode("utf-8") if payload is not None else None
+              req = urllib.request.Request(
+                  api + path,
+                  data=data,
+                  method=method,
+                  headers={
+                      "Authorization": "Bearer " + token,
+                      "Accept": "application/vnd.github+json",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                      "Content-Type": "application/json",
+                      "User-Agent": "tahweel-pwa",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=180) as resp:
+                  body = resp.read()
+                  return json.loads(body) if body else None
 
-              if [ "$STATUS" = "200" ] || [ "$STATUS" = "404" ]; then
-                echo "تم حذف الملف المؤقت: ${RAW_PATH} (HTTP ${STATUS})"
-                deleted=true
-                break
-              fi
+          paths = []
+          with open("/tmp/temp_files_to_delete.tsv", encoding="utf-8") as fh:
+              for line in fh:
+                  parts = line.rstrip("\n").split("\t")
+                  if len(parts) >= 3 and parts[2]:
+                      paths.append(parts[2])
 
-              echo "محاولة حذف الملف المؤقت (${attempt}) أعادت HTTP ${STATUS}" >&2
-              cat /tmp/del_resp.json >&2 || true
-              sleep 2
-            done
+          if not paths:
+              sys.exit(0)
 
-            if [ "$deleted" != "true" ]; then
-              echo "تعذّر حذف الملف المؤقت: ${RAW_PATH}" >&2
-              FAILED=1
-            fi
-          done < /tmp/temp_files_to_delete.tsv
+          entries = [{"path": p, "mode": "100644", "type": "blob", "sha": None} for p in paths]
+          ref_path = "/git/ref/heads/" + urllib.parse.quote(branch, safe="/")
+          update_path = "/git/refs/heads/" + urllib.parse.quote(branch, safe="/")
+
+          for attempt in range(4):
+              parent = request("GET", ref_path)["object"]["sha"]
+              base_tree = request("GET", "/git/commits/" + parent)["tree"]["sha"]
+              tree = request("POST", "/git/trees", {"base_tree": base_tree, "tree": entries})["sha"]
+              commit = request("POST", "/git/commits", {
+                  "message": "chore: remove temp files",
+                  "tree": tree,
+                  "parents": [parent],
+              })["sha"]
+              try:
+                  request("PATCH", update_path, {"sha": commit, "force": False})
+                  print("تم حذف الملفات المؤقتة في commit واحد:", commit)
+                  break
+              except urllib.error.HTTPError as err:
+                  if err.code in (409, 422) and attempt < 3:
+                      time.sleep(1 + attempt)
+                      continue
+                  raise
+          else:
+              sys.exit(1)
+          PY
 
           rm -f /tmp/temp_files_to_delete.tsv
-          exit "$FAILED"
