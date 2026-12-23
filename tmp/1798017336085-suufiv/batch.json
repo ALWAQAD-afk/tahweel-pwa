@@ -1,0 +1,17 @@
+{
+  "batch_title": "جزءان من كتاب أوضح المسالك",
+  "items": [
+    {
+      "kind": "repo",
+      "name": "02_157015.pdf",
+      "dir": "tmp/1798017336085-suufiv/f0",
+      "chunks": 0
+    },
+    {
+      "kind": "repo",
+      "name": "04_157017.pdf",
+      "dir": "tmp/1798017336085-suufiv/f1",
+      "chunks": 0
+    }
+  ]
+}
