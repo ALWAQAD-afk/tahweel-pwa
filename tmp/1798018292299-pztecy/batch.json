@@ -1,0 +1,17 @@
+{
+  "batch_title": "",
+  "items": [
+    {
+      "kind": "repo",
+      "name": "02_157015.pdf",
+      "dir": "tmp/1798018292299-pztecy/f0",
+      "chunks": 0
+    },
+    {
+      "kind": "repo",
+      "name": "04_157017.pdf",
+      "dir": "tmp/1798018292299-pztecy/f1",
+      "chunks": 0
+    }
+  ]
+}
