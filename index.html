@@ -25,6 +25,7 @@
       --success: #34d399;
       --danger: #fb7185;
       --warn: #fbbf24;
+      --orange: #f97316;
       --radius: 18px;
     }
 
@@ -492,6 +493,86 @@
     .status-text.ok { color: #6ee7b7; }
     .status-text.warn { color: var(--warn); }
 
+    /* ---------- تنبيه Releases الثابت ---------- */
+
+    .release-alert {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 14px 16px;
+      margin-bottom: 16px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, rgba(249, 115, 22, .18), rgba(234, 88, 12, .10));
+      border: 1.5px solid rgba(249, 115, 22, .65);
+      color: #ffedd5;
+      box-shadow: 0 10px 26px rgba(249, 115, 22, .12);
+    }
+
+    .release-alert svg {
+      flex: 0 0 auto;
+      width: 22px;
+      height: 22px;
+      margin-top: 2px;
+      color: #fb923c;
+    }
+
+    .release-alert-body {
+      flex: 1;
+      min-width: 0;
+      font-size: .85rem;
+      line-height: 1.65;
+    }
+
+    .release-alert-body strong {
+      display: block;
+      margin-bottom: 2px;
+      color: #fdba74;
+      font-size: .9rem;
+    }
+
+    .release-alert-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      margin-top: 6px;
+      color: #fb923c;
+      font-weight: 700;
+      font-size: .82rem;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    .release-alert-link:hover { color: #fed7aa; }
+
+    .results-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .results-head h3 { margin: 0; }
+
+    .elapsed-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(52, 211, 153, .12);
+      border: 1px solid rgba(52, 211, 153, .38);
+      color: #6ee7b7;
+      font-size: .78rem;
+      font-weight: 700;
+    }
+
+    .release-link-btn {
+      margin-top: 12px;
+      text-decoration: none;
+    }
+
     /* ---------- النتائج ---------- */
 
     .results {
@@ -623,6 +704,21 @@
       </div>
     </details>
 
+    <aside class="release-alert" id="releaseAlert" role="note" aria-label="تنبيه استلام الملفات من Releases">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+        <line x1="12" y1="9" x2="12" y2="13"/>
+        <line x1="12" y1="17" x2="12.01" y2="17"/>
+      </svg>
+      <div class="release-alert-body">
+        <strong>تنبيه دائم</strong>
+        لك أن تغلق التطبيق بعد بدء التحويل، فالسير يمضي في الخلفية ويرفع الناتج إلى صفحة Releases فور انتهائه لتتسلمه منها متى شئت.
+        <div>
+          <a class="release-alert-link" id="releasesPageLink" href="https://github.com/ALWAQAD-afk/tahweel-pwa/releases" target="_blank" rel="noopener">فتح صفحة Releases ↗</a>
+        </div>
+      </div>
+    </aside>
+
     <section class="card">
       <h2>الملف والتحويل</h2>
 
@@ -688,13 +784,17 @@
       </div>
 
       <div class="results" id="results" hidden>
-        <h3>المخرجات جاهزة</h3>
+        <div class="results-head">
+          <h3>المخرجات جاهزة</h3>
+          <span class="elapsed-badge" id="elapsedBadge" hidden></span>
+        </div>
         <div class="results-list" id="resultsList"></div>
+        <a class="btn ghost release-link-btn" id="jobReleaseLink" href="#" target="_blank" rel="noopener" hidden>فتح هذا الناتج في Releases ↗</a>
       </div>
     </section>
 
     <footer>
-      عند الرفع من الجهاز يُقسَّم الملف الكبير تلقائيًا إلى أجزاء في <code>tmp/</code> وتُحذف بعد التحويل، وتُحفظ المخرجات في <code>outputs/</code>.<br>
+      عند الرفع من الجهاز يُقسَّم الملف الكبير تلقائيًا إلى أجزاء في <code>tmp/</code> وتُحذف بعد التحويل، وتُحفظ المخرجات في <code>outputs/</code> وتُنشر في <code>Releases</code>.<br>
       لا يُرسل التوكن أو الملف إلى أي خادم آخر غير GitHub.
     </footer>
   </main>
@@ -748,8 +848,11 @@
         steps: $("#steps"),
         step2Label: $("#step2Label"),
         statusText: $("#statusText"),
+        releasesPageLink: $("#releasesPageLink"),
         results: $("#results"),
+        elapsedBadge: $("#elapsedBadge"),
         resultsList: $("#resultsList"),
+        jobReleaseLink: $("#jobReleaseLink"),
       };
 
       let busy = false;
@@ -850,6 +953,36 @@
         const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
         const value = bytes / Math.pow(1024, i);
         return value.toFixed(i === 0 ? 0 : 1) + " " + units[i];
+      }
+
+      function formatElapsedMinutes(ms) {
+        const totalSec = Math.max(1, Math.round(ms / 1000));
+        const mins = Math.floor(totalSec / 60);
+        const secs = totalSec % 60;
+        const decimalMins = (ms / 60000).toFixed(1);
+        if (mins === 0) {
+          return decimalMins + " دقيقة (" + secs + " ثانية)";
+        }
+        if (secs === 0) {
+          if (mins === 1) return "دقيقة واحدة";
+          if (mins === 2) return "دقيقتان";
+          return mins + (mins <= 10 ? " دقائق" : " دقيقة");
+        }
+        return decimalMins + " دقيقة (" + mins + " د و" + secs + " ث)";
+      }
+
+      function formatLiveElapsed(ms) {
+        const totalSec = Math.max(0, Math.floor(ms / 1000));
+        const mins = Math.floor(totalSec / 60);
+        const secs = totalSec % 60;
+        if (mins === 0) return totalSec + " ثانية";
+        return mins + " د " + secs + " ث";
+      }
+
+      function updateReleasesLink(repoValue) {
+        const clean = (repoValue || "").trim();
+        const targetRepo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(clean) ? clean : "ALWAQAD-afk/tahweel-pwa";
+        els.releasesPageLink.href = "https://github.com/" + targetRepo + "/releases";
       }
 
       function setStatus(text, kind) {
@@ -1036,6 +1169,7 @@
       function saveSettings(showFeedback) {
         storageSet(LS_REPO, els.repo.value.trim());
         storageSet(LS_TOKEN, els.token.value.trim());
+        updateReleasesLink(els.repo.value);
         if (showFeedback) {
           showSettingsFeedback("تم الحفظ في هذا المتصفح.");
         }
@@ -1086,9 +1220,22 @@
         }
       }
 
-      function renderResults(items, repo, branch) {
+      function renderResults(items, repo, branch, jobId, elapsedText) {
         els.results.hidden = false;
         els.resultsList.replaceChildren();
+        if (elapsedText) {
+          els.elapsedBadge.textContent = "الوقت المستغرق: " + elapsedText;
+          els.elapsedBadge.hidden = false;
+        } else {
+          els.elapsedBadge.textContent = "";
+          els.elapsedBadge.hidden = true;
+        }
+        if (repo && jobId) {
+          els.jobReleaseLink.href = "https://github.com/" + repo + "/releases/tag/conv-" + encodeURIComponent(jobId);
+          els.jobReleaseLink.hidden = false;
+        } else {
+          els.jobReleaseLink.hidden = true;
+        }
 
         items.forEach((item) => {
           const row = document.createElement("div");
@@ -1224,7 +1371,8 @@
         }
       }
 
-      async function pollJob(job) {
+      async function pollJob(job, opts) {
+        const stayedInApp = !!(opts && opts.stayedInApp);
         const repo = job.repo;
         const branch = job.branch;
         const jobId = job.jobId;
@@ -1329,8 +1477,10 @@
                 clearActiveJob();
                 completeSteps();
                 const label = allReady ? "اكتمل التحويل" : "اكتمل سير العمل";
-                setStatus(label + ". عدد الملفات: " + outputs.length + ".", "ok");
-                renderResults(outputs, repo, branch);
+                const elapsedText = stayedInApp ? formatElapsedMinutes(Date.now() - startedAt) : "";
+                const timeNote = elapsedText ? (" — الوقت المستغرق: " + elapsedText) : "";
+                setStatus(label + ". عدد الملفات: " + outputs.length + timeNote + ".", "ok");
+                renderResults(outputs, repo, branch, jobId, elapsedText);
                 return;
               }
             } catch (err) {
@@ -1354,7 +1504,7 @@
                 ? "جارٍ التحويل..."
                 : "بانتظار المخرجات...";
             const namePrefix = job.fileName ? ("(" + job.fileName + ") ") : "";
-            setStatus(namePrefix + stateHint + " " + Math.floor((Date.now() - startedAt) / 1000) + " ثانية");
+            setStatus(namePrefix + stateHint + " (" + formatLiveElapsed(Date.now() - startedAt) + ")");
           }
 
           const woke = await waitOrWake(1000);
@@ -1377,11 +1527,13 @@
         setBusy(true);
         resetSteps();
         els.results.hidden = true;
+        els.elapsedBadge.hidden = true;
+        els.jobReleaseLink.hidden = true;
         els.resultsList.replaceChildren();
         setStatus("استئناف متابعة العملية السابقة" + (saved.fileName ? " (" + saved.fileName + ")" : "") + "...");
 
         try {
-          await pollJob(saved);
+          await pollJob(saved, { stayedInApp: false });
         } catch (err) {
           if (cancelled) {
             clearActiveJob();
@@ -1502,6 +1654,8 @@
         setBusy(true);
         resetSteps();
         els.results.hidden = true;
+        els.elapsedBadge.hidden = true;
+        els.jobReleaseLink.hidden = true;
         els.resultsList.replaceChildren();
 
         const uploadedTemps = [];
@@ -1610,7 +1764,7 @@
           saveActiveJob(activeJob);
 
           setStatus("تم تشغيل سير العمل. بانتظار المخرجات...");
-          await pollJob(activeJob);
+          await pollJob(activeJob, { stayedInApp: true });
         } catch (err) {
           if (uploadedTemps.length > 0) {
             await cleanupUploadedTemps(repo, uploadBranch, uploadedTemps);
@@ -1631,6 +1785,7 @@
 
       els.repo.value = storageGet(LS_REPO);
       els.token.value = storageGet(LS_TOKEN);
+      updateReleasesLink(els.repo.value);
       if (!els.repo.value || !els.token.value) els.settings.open = true;
 
       els.tabFile.addEventListener("click", () => setMode("file"));
