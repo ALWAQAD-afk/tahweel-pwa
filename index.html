@@ -164,6 +164,7 @@
     input[type="text"],
     input[type="password"],
     input[type="url"],
+    textarea,
     select {
       width: 100%;
       min-height: 48px;
@@ -178,12 +179,91 @@
       transition: border-color .2s, box-shadow .2s;
     }
 
-    input:focus, select:focus {
+    input:focus, textarea:focus, select:focus {
       border-color: var(--accent);
       box-shadow: 0 0 0 3px rgba(56, 189, 248, .16);
     }
 
-    input::placeholder { color: #5c6f92; }
+    input::placeholder, textarea::placeholder { color: #5c6f92; }
+
+    textarea {
+      resize: vertical;
+      min-height: 108px;
+      line-height: 1.6;
+    }
+
+    .file-list {
+      display: grid;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .file-list-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: .78rem;
+      color: var(--muted);
+    }
+
+    .file-list-clear {
+      background: transparent;
+      border: 0;
+      color: #fda4af;
+      font: inherit;
+      font-size: .78rem;
+      font-weight: 700;
+      cursor: pointer;
+      padding: 2px 6px;
+    }
+
+    .file-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: #0d1729;
+      border: 1px solid var(--line);
+      font-size: .82rem;
+    }
+
+    .file-item-meta {
+      display: grid;
+      min-width: 0;
+    }
+
+    .file-item-meta strong {
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+
+    .file-item-meta small {
+      color: var(--muted);
+      font-size: .72rem;
+    }
+
+    .file-item-rm {
+      flex: 0 0 auto;
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: .85rem;
+      line-height: 1;
+    }
+
+    .file-item-rm:hover {
+      color: #fda4af;
+      border-color: rgba(251, 113, 133, .45);
+    }
+
+    .file-item-rm:disabled { opacity: .45; cursor: not-allowed; }
 
     select {
       appearance: none;
@@ -704,21 +784,6 @@
       </div>
     </details>
 
-    <aside class="release-alert" id="releaseAlert" role="note" aria-label="تنبيه استلام الملفات من Releases">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-        <line x1="12" y1="9" x2="12" y2="13"/>
-        <line x1="12" y1="17" x2="12.01" y2="17"/>
-      </svg>
-      <div class="release-alert-body">
-        <strong>تنبيه دائم</strong>
-        لك أن تغلق التطبيق بعد بدء التحويل، فالسير يمضي في الخلفية ويرفع الناتج إلى صفحة Releases فور انتهائه لتتسلمه منها متى شئت.
-        <div>
-          <a class="release-alert-link" id="releasesPageLink" href="https://github.com/ALWAQAD-afk/tahweel-pwa/releases" target="_blank" rel="noopener">فتح صفحة Releases ↗</a>
-        </div>
-      </div>
-    </aside>
-
     <section class="card">
       <h2>الملف والتحويل</h2>
 
@@ -734,18 +799,20 @@
             <path d="M19 8v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7z"/>
             <path d="M9 13h6M9 17h4"/>
           </svg>
-          <span class="drop-title" id="fileName">اختر ملف PDF أو صورة</span>
-          <span class="drop-sub" id="fileMeta">PDF · PNG · JPG · JPEG (حتى 200 ميجابايت مع التقسيم التلقائي)</span>
-          <input id="file" type="file" accept=".pdf,.png,.jpg,.jpeg" hidden>
+          <span class="drop-title" id="fileName">اختر ملفًا أو عدة أجزاء (PDF أو صور)</span>
+          <span class="drop-sub" id="fileMeta">PDF · PNG · JPG · JPEG — يدعم اختيار عدة ملفات لتحويلها على التوالي</span>
+          <input id="file" type="file" accept=".pdf,.png,.jpg,.jpeg" multiple hidden>
         </label>
+        <div class="file-list" id="selectedFilesList" hidden></div>
         <p class="chunk-hint" id="chunkHint" hidden></p>
       </div>
 
       <div id="panelUrl" role="tabpanel" aria-labelledby="tabUrl" hidden>
         <label class="field" style="margin-top: 0;">
-          <span>رابط الملف أو الكتاب</span>
-          <input id="sourceUrl" type="url" dir="ltr" placeholder="https://drive.google.com/file/d/... أو رابط PDF مباشر" autocomplete="off" spellcheck="false" inputmode="url">
+          <span>رابط الملف أو عدة روابط (رابط في كل سطر)</span>
+          <textarea id="sourceUrl" dir="ltr" rows="4" placeholder="https://drive.google.com/file/d/...&#10;https://archive.org/details/..." autocomplete="off" spellcheck="false"></textarea>
         </label>
+        <p class="chunk-hint" id="urlCountHint" hidden></p>
         <div class="url-note">
           <strong>الروابط المدعومة:</strong>
           <ul>
@@ -757,6 +824,11 @@
           <span>الأفضل للكتب الكبيرة: يُنزَّل الملف مباشرة على خوادم GitHub دون استهلاك باقة الرفع أو تضخيم المستودع.</span>
         </div>
       </div>
+
+      <label class="field" id="batchTitleField" hidden>
+        <span>اسم الإصدار في Releases (اختياري)</span>
+        <input id="batchTitle" type="text" placeholder="مثال: كتاب المغني — الأجزاء 1 إلى 4" autocomplete="off">
+      </label>
 
       <label class="field">
         <span>صيغة المخرجات</span>
@@ -773,10 +845,25 @@
       </button>
       <button class="btn ghost" id="cancelBtn" type="button" hidden>إيقاف الانتظار</button>
 
+      <aside class="release-alert" id="safeCloseAlert" role="alert" aria-live="assertive" hidden style="margin-top: 16px; margin-bottom: 0;">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+          <line x1="12" y1="9" x2="12" y2="13"/>
+          <line x1="12" y1="17" x2="12.01" y2="17"/>
+        </svg>
+        <div class="release-alert-body">
+          <strong>يمكنك الآن إغلاق التطبيق تمامًا</strong>
+          اكتمل الرفع وبدأ التحويل على التوالي في خوادم GitHub. أغلق الصفحة مطمئنًا، وستجد جميع النواتج في إصدار واحد على صفحة Releases فور انتهائها.
+          <div>
+            <a class="release-alert-link" id="releasesPageLink" href="https://github.com/ALWAQAD-afk/tahweel-pwa/releases" target="_blank" rel="noopener">فتح صفحة Releases ↗</a>
+          </div>
+        </div>
+      </aside>
+
       <div class="status" role="status" aria-live="polite">
         <ol class="steps" id="steps" aria-hidden="true">
           <li>تجهيز الطلب</li>
-          <li id="step2Label">رفع الملف</li>
+          <li id="step2Label">رفع الملفات</li>
           <li>تشغيل السير</li>
           <li>انتظار المخرجات</li>
         </ol>
@@ -810,7 +897,7 @@
       const LS_ACTIVE_JOB = "tahweel.activeJob";
       const POLL_MS = 5000;
       const MAX_POLL_MS = 30000;
-      const MAX_WAIT_MS = 30 * 60 * 1000;
+      const MAX_WAIT_MS = 360 * 60 * 1000;
       const DEFAULT_TIMEOUT_MS = 25000;
       const TRANSFER_TIMEOUT_MS = 120000;
       const CHUNK_SIZE = 20 * 1024 * 1024;
@@ -838,9 +925,14 @@
         file: $("#file"),
         fileName: $("#fileName"),
         fileMeta: $("#fileMeta"),
+        selectedFilesList: $("#selectedFilesList"),
         chunkHint: $("#chunkHint"),
         sourceUrl: $("#sourceUrl"),
+        urlCountHint: $("#urlCountHint"),
+        batchTitleField: $("#batchTitleField"),
+        batchTitle: $("#batchTitle"),
         formats: $("#formats"),
+        safeCloseAlert: $("#safeCloseAlert"),
         startBtn: $("#startBtn"),
         startLabel: $("#startBtn .btn-label"),
         spinner: $("#startBtn .spinner"),
@@ -861,6 +953,7 @@
       let savedTimer = null;
       let wakeResolve = null;
       let mode = "file";
+      let selectedFiles = [];
 
       const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -903,7 +996,8 @@
         els.tabUrl.setAttribute("aria-selected", String(isUrl));
         els.panelFile.hidden = isUrl;
         els.panelUrl.hidden = !isUrl;
-        els.step2Label.textContent = isUrl ? "إرسال الرابط" : "رفع الملف";
+        els.step2Label.textContent = isUrl ? "إرسال الروابط" : "رفع الملفات";
+        updateBatchTitleVisibility();
       }
 
       function storageGet(key) {
@@ -979,10 +1073,108 @@
         return mins + " د " + secs + " ث";
       }
 
-      function updateReleasesLink(repoValue) {
+      function updateReleasesLink(repoValue, jobId) {
         const clean = (repoValue || "").trim();
         const targetRepo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(clean) ? clean : "ALWAQAD-afk/tahweel-pwa";
-        els.releasesPageLink.href = "https://github.com/" + targetRepo + "/releases";
+        els.releasesPageLink.href = jobId
+          ? ("https://github.com/" + targetRepo + "/releases/tag/conv-" + encodeURIComponent(jobId))
+          : ("https://github.com/" + targetRepo + "/releases");
+      }
+
+      function showSafeCloseAlert(repoValue, jobId) {
+        updateReleasesLink(repoValue, jobId);
+        els.safeCloseAlert.hidden = false;
+      }
+
+      function parseSourceUrls() {
+        return String(els.sourceUrl.value || "")
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean);
+      }
+
+      function updateBatchTitleVisibility() {
+        const count = mode === "url" ? parseSourceUrls().length : selectedFiles.length;
+        els.batchTitleField.hidden = count < 2;
+      }
+
+      function renderSelectedFiles() {
+        els.selectedFilesList.replaceChildren();
+        if (selectedFiles.length === 0) {
+          els.fileName.textContent = "اختر ملفًا أو عدة أجزاء (PDF أو صور)";
+          els.fileMeta.textContent = "PDF · PNG · JPG · JPEG — يدعم اختيار عدة ملفات لتحويلها على التوالي";
+          els.drop.classList.remove("has-file");
+          els.selectedFilesList.hidden = true;
+          els.chunkHint.hidden = true;
+          updateBatchTitleVisibility();
+          return;
+        }
+
+        const totalBytes = selectedFiles.reduce((sum, f) => sum + (f.size || 0), 0);
+        els.drop.classList.add("has-file");
+        if (selectedFiles.length === 1) {
+          els.fileName.textContent = selectedFiles[0].name;
+          els.fileMeta.textContent = formatSize(selectedFiles[0].size);
+          els.selectedFilesList.hidden = true;
+        } else {
+          els.fileName.textContent = "اختيرت " + selectedFiles.length + " ملفات (تُحوَّل على التوالي)";
+          els.fileMeta.textContent = "الحجم الإجمالي: " + formatSize(totalBytes) + " — اضغط لإضافة ملفات أخرى";
+          els.selectedFilesList.hidden = false;
+
+          const head = document.createElement("div");
+          head.className = "file-list-head";
+          const countSpan = document.createElement("span");
+          countSpan.textContent = "ترتيب التحويل (" + selectedFiles.length + " ملفات):";
+          const clearBtn = document.createElement("button");
+          clearBtn.type = "button";
+          clearBtn.className = "file-list-clear";
+          clearBtn.textContent = "مسح القائمة";
+          clearBtn.disabled = busy;
+          clearBtn.addEventListener("click", () => {
+            if (busy) return;
+            selectedFiles = [];
+            els.file.value = "";
+            renderSelectedFiles();
+          });
+          head.append(countSpan, clearBtn);
+          els.selectedFilesList.append(head);
+
+          selectedFiles.forEach((f, idx) => {
+            const row = document.createElement("div");
+            row.className = "file-item";
+            const meta = document.createElement("div");
+            meta.className = "file-item-meta";
+            const strong = document.createElement("strong");
+            strong.textContent = (idx + 1) + ". " + f.name;
+            const small = document.createElement("small");
+            small.textContent = formatSize(f.size);
+            meta.append(strong, small);
+
+            const rm = document.createElement("button");
+            rm.type = "button";
+            rm.className = "file-item-rm";
+            rm.textContent = "✕";
+            rm.disabled = busy;
+            rm.setAttribute("aria-label", "إزالة " + f.name);
+            rm.addEventListener("click", () => {
+              if (busy) return;
+              selectedFiles.splice(idx, 1);
+              renderSelectedFiles();
+            });
+            row.append(meta, rm);
+            els.selectedFilesList.append(row);
+          });
+        }
+
+        const largeFiles = selectedFiles.filter((f) => f.size > CHUNK_SIZE);
+        if (largeFiles.length > 0) {
+          const totalChunks = largeFiles.reduce((sum, f) => sum + Math.ceil(f.size / CHUNK_SIZE), 0);
+          els.chunkHint.textContent = "ملفات كبيرة (" + largeFiles.length + "): ستُقسَّم تلقائيًا (" + totalChunks + " أجزاء) أثناء الرفع.";
+          els.chunkHint.hidden = false;
+        } else {
+          els.chunkHint.hidden = true;
+        }
+        updateBatchTitleVisibility();
       }
 
       function setStatus(text, kind) {
@@ -1021,8 +1213,10 @@
         els.file.disabled = value;
         els.sourceUrl.disabled = value;
         els.formats.disabled = value;
+        els.batchTitle.disabled = value;
         els.tabFile.disabled = value;
         els.tabUrl.disabled = value;
+        els.selectedFilesList.querySelectorAll("button").forEach((b) => { b.disabled = value; });
       }
 
       function isTransientError(err) {
@@ -1318,7 +1512,6 @@
         try {
           const filename = item.name || "output";
 
-          // على iOS داخل PWA مثبّتة قد يُتجاهل التنزيل عبر blob؛ نفتح الملف الخام مباشرة.
           const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) ||
             (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
           const isStandalone = window.navigator.standalone === true ||
@@ -1329,7 +1522,6 @@
 
           let blob = null;
 
-          // نجرب الرابط الخام أولًا للمستودعات العامة، ومع أي فشل ننتقل تلقائيًا إلى Contents API.
           if (item.download_url) {
             try {
               blob = await fetchBlobWithRetry(item.download_url, { cache: "no-store" }, 1);
@@ -1397,7 +1589,7 @@
           const elapsedMs = now - startedAt;
           if (elapsedMs > MAX_WAIT_MS) {
             clearActiveJob();
-            throw new Error("انتهت مدة الانتظار (30 دقيقة) دون ظهور المخرجات. راجع سجل Actions.");
+            throw new Error("انتهت مدة الانتظار (6 ساعات) دون ظهور المخرجات. راجع سجل Actions.");
           }
 
           const pollInterval = consecutiveErrors > 0
@@ -1414,7 +1606,6 @@
             lastPollAt = Date.now();
             pollCount++;
             try {
-              // تتبّع حالة التشغيل لمعرفة الفشل مبكرًا بدل انتظار 30 دقيقة.
               try {
                 if (!run) {
                   const runsRes = await github(runsApiPath, { retries: 1 });
@@ -1428,15 +1619,12 @@
                   run = await github("/repos/" + repo + "/actions/runs/" + run.id, { retries: 1 });
                 }
               } catch (runErr) {
-                // غياب صلاحية Actions أو خطأ شبكة عابر لا يوقف متابعة المخرجات.
                 if (!runErr || (runErr.status !== 404 && runErr.status !== 403 && !isTransientError(runErr))) {
                   throw runErr;
                 }
               }
 
               let items = [];
-              // لا نستدعي واجهة المخرجات كل دورة: يكفي عند اكتمال التشغيل أو كل بضع دورات،
-              // حتى لا يستهلك الاستطلاع السريع حد الطلبات.
               const wantsOutputs = !run || run.status === "completed" || pollCount % OUTPUTS_POLL_EVERY === 0;
               if (wantsOutputs) {
                 try {
@@ -1457,14 +1645,15 @@
 
               if (outputs.length > 0 && !outputsSeenAt) outputsSeenAt = Date.now();
 
-              const allReady = outputs.length > 0 && extensions.every((ext) =>
+              const expectedFiles = Math.max(1, Number(job.totalFiles || 1));
+              const expectedOutputs = expectedFiles * extensions.length;
+              const allReady = outputs.length >= expectedOutputs && extensions.every((ext) =>
                 outputs.some((item) => (item.name || "").toLowerCase().endsWith(ext))
               );
               const runCompleted = !!run && run.status === "completed";
               const runFailed = runCompleted && run.conclusion !== "success";
-              // نعرض ما توفّر إذا اكتمل التشغيل أو مرّ وقت كافٍ بعد ظهور أول ملف.
               const settled = outputs.length > 0 &&
-                (allReady || runCompleted || Date.now() - outputsSeenAt > 90000);
+                (runCompleted || (expectedFiles === 1 && (allReady || Date.now() - outputsSeenAt > 90000)) || (expectedFiles > 1 && allReady));
 
               if (runFailed && outputs.length === 0) {
                 clearActiveJob();
@@ -1530,6 +1719,7 @@
         els.elapsedBadge.hidden = true;
         els.jobReleaseLink.hidden = true;
         els.resultsList.replaceChildren();
+        showSafeCloseAlert(saved.repo, saved.jobId);
         setStatus("استئناف متابعة العملية السابقة" + (saved.fileName ? " (" + saved.fileName + ")" : "") + "...");
 
         try {
@@ -1614,8 +1804,8 @@
         const token = els.token.value.trim();
         const formats = els.formats.value;
         const isUrlMode = mode === "url";
-        const file = els.file.files[0];
-        const sourceUrl = els.sourceUrl.value.trim();
+        const urls = parseSourceUrls();
+        const customBatchTitle = els.batchTitle.value.trim();
 
         if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
           els.settings.open = true;
@@ -1629,22 +1819,29 @@
         }
 
         if (isUrlMode) {
-          if (!/^https?:\/\/\S+$/i.test(sourceUrl)) {
-            setStatus("أدخل رابطًا صحيحًا يبدأ بـ http:// أو https://.", "error");
+          if (urls.length === 0) {
+            setStatus("أدخل رابطًا واحدًا على الأقل يبدأ بـ http:// أو https://.", "error");
+            return;
+          }
+          const badUrl = urls.find((u) => !/^https?:\/\/\S+$/i.test(u));
+          if (badUrl) {
+            setStatus("رابط غير صالح: " + badUrl, "error");
             return;
           }
         } else {
-          if (!file) {
+          if (selectedFiles.length === 0) {
             setStatus("اختر ملف PDF أو صورة أولًا.", "error");
             return;
           }
-          if (!ALLOWED_FILE.test(file.name)) {
-            setStatus("نوع الملف غير مدعوم. المسموح: PDF أو PNG أو JPG أو JPEG.", "error");
-            return;
-          }
-          if (file.size > MAX_FILE_BYTES) {
-            setStatus("حجم الملف يتجاوز 200 ميجابايت. ارفعه على Google Drive واستخدم خيار «تحويل عبر رابط».", "error");
-            return;
+          for (const f of selectedFiles) {
+            if (!ALLOWED_FILE.test(f.name)) {
+              setStatus("نوع الملف غير مدعوم (" + f.name + "). المسموح: PDF أو PNG أو JPG أو JPEG.", "error");
+              return;
+            }
+            if (f.size > MAX_FILE_BYTES) {
+              setStatus("حجم الملف (" + f.name + ") يتجاوز 200 ميجابايت. ارفعه على Google Drive واستخدم «تحويل عبر رابط».", "error");
+              return;
+            }
           }
         }
 
@@ -1653,6 +1850,7 @@
         cancelled = false;
         setBusy(true);
         resetSteps();
+        els.safeCloseAlert.hidden = true;
         els.results.hidden = true;
         els.elapsedBadge.hidden = true;
         els.jobReleaseLink.hidden = true;
@@ -1671,71 +1869,151 @@
 
           let dispatchInputs;
           let displayLabel;
+          let totalFiles = 1;
 
           if (isUrlMode) {
             setStep(2);
-            setStatus("تجهيز الرابط لإرساله إلى سير العمل...");
-            dispatchInputs = {
-              job_id: jobId,
-              file_path: "",
-              source_url: sourceUrl,
-              chunks_count: "0",
-              formats: formats,
-            };
-            try {
-              displayLabel = new URL(sourceUrl).hostname;
-            } catch {
-              displayLabel = "رابط مباشر";
-            }
-          } else {
-            setStep(2);
-            const safeName = file.name.replace(/[\\/]+/g, "_").replace(/\.\./g, "_");
-            const filePath = "tmp/" + jobId + "/" + safeName;
-            displayLabel = file.name;
-
-            if (file.size > CHUNK_SIZE) {
-              const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
-              let uploadedChunks = 0;
-              const chunkPayloads = await mapLimit(
-                Array.from({ length: totalChunks }, (_, i) => i),
-                UPLOAD_CONCURRENCY,
-                async (i) => {
-                  if (cancelled) throw new Error("تم إيقاف العملية يدويًا.");
-                  const partName = "part-" + String(i).padStart(3, "0");
-                  const chunk = file.slice(i * CHUNK_SIZE, Math.min((i + 1) * CHUNK_SIZE, file.size));
-                  const base64Chunk = await blobToBase64(chunk);
-                  uploadedChunks++;
-                  const percent = Math.round((uploadedChunks / totalChunks) * 100);
-                  setStatus("جارٍ رفع الأجزاء (" + uploadedChunks + " من " + totalChunks + "، " + percent + "%)...");
-                  return { path: "tmp/" + jobId + "/" + partName, base64: base64Chunk };
-                }
-              );
-              await commitChanges(repo, branch, "chore: upload temp chunks " + jobId, chunkPayloads, []);
-              uploadedTemps.push(...chunkPayloads.map((payload) => payload.path));
-
+            totalFiles = urls.length;
+            if (urls.length === 1) {
+              setStatus("تجهيز الرابط لإرساله إلى سير العمل...");
               dispatchInputs = {
                 job_id: jobId,
-                file_path: filePath,
-                source_url: "",
-                chunks_count: String(totalChunks),
+                file_path: "",
+                source_url: urls[0],
+                chunks_count: "0",
                 formats: formats,
               };
+              try {
+                displayLabel = new URL(urls[0]).hostname;
+              } catch {
+                displayLabel = "رابط مباشر";
+              }
             } else {
-              setStatus("قراءة الملف ورفعه مؤقتًا إلى المستودع...");
-              const base64Content = await blobToBase64(file);
-              const tempPath = "tmp/" + jobId + "/" + safeName;
-              await commitChanges(repo, branch, "chore: upload temp file " + jobId, [
-                { path: tempPath, base64: base64Content },
+              setStatus("تجهيز دفعة من " + urls.length + " روابط للتحويل على التوالي...");
+              const manifest = {
+                batch_title: customBatchTitle,
+                items: urls.map((u) => ({ kind: "url", url: u })),
+              };
+              const manifestPath = "tmp/" + jobId + "/batch.json";
+              const manifestBlob = new Blob([JSON.stringify(manifest, null, 2)], { type: "application/json" });
+              const manifestBase64 = await blobToBase64(manifestBlob);
+              await commitChanges(repo, branch, "chore: upload url batch " + jobId, [
+                { path: manifestPath, base64: manifestBase64 },
               ], []);
-              uploadedTemps.push(tempPath);
-
+              uploadedTemps.push(manifestPath);
               dispatchInputs = {
                 job_id: jobId,
-                file_path: filePath,
+                file_path: manifestPath,
                 source_url: "",
                 chunks_count: "0",
                 formats: formats,
               };
+              displayLabel = customBatchTitle || ("دفعة " + urls.length + " روابط");
+            }
+          } else {
+            setStep(2);
+            totalFiles = selectedFiles.length;
+
+            if (selectedFiles.length === 1) {
+              const file = selectedFiles[0];
+              const safeName = file.name.replace(/[\\/]+/g, "_").replace(/\.\./g, "_");
+              const filePath = "tmp/" + jobId + "/" + safeName;
+              displayLabel = file.name;
+
+              if (file.size > CHUNK_SIZE) {
+                const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+                let uploadedChunks = 0;
+                const chunkPayloads = await mapLimit(
+                  Array.from({ length: totalChunks }, (_, i) => i),
+                  UPLOAD_CONCURRENCY,
+                  async (i) => {
+                    if (cancelled) throw new Error("تم إيقاف العملية يدويًا.");
+                    const partName = "part-" + String(i).padStart(3, "0");
+                    const chunk = file.slice(i * CHUNK_SIZE, Math.min((i + 1) * CHUNK_SIZE, file.size));
+                    const base64Chunk = await blobToBase64(chunk);
+                    uploadedChunks++;
+                    const percent = Math.round((uploadedChunks / totalChunks) * 100);
+                    setStatus("جارٍ رفع الأجزاء (" + uploadedChunks + " من " + totalChunks + "، " + percent + "%) — لا تغلق التطبيق حتى يكتمل الرفع...");
+                    return { path: "tmp/" + jobId + "/" + partName, base64: base64Chunk };
+                  }
+                );
+                await commitChanges(repo, branch, "chore: upload temp chunks " + jobId, chunkPayloads, []);
+                uploadedTemps.push(...chunkPayloads.map((payload) => payload.path));
+
+                dispatchInputs = {
+                  job_id: jobId,
+                  file_path: filePath,
+                  source_url: "",
+                  chunks_count: String(totalChunks),
+                  formats: formats,
+                };
+              } else {
+                setStatus("قراءة الملف ورفعه مؤقتًا إلى المستودع — لا تغلق التطبيق حتى يكتمل الرفع...");
+                const base64Content = await blobToBase64(file);
+                const tempPath = "tmp/" + jobId + "/" + safeName;
+                await commitChanges(repo, branch, "chore: upload temp file " + jobId, [
+                  { path: tempPath, base64: base64Content },
+                ], []);
+                uploadedTemps.push(tempPath);
+
+                dispatchInputs = {
+                  job_id: jobId,
+                  file_path: filePath,
+                  source_url: "",
+                  chunks_count: "0",
+                  formats: formats,
+                };
+              }
+            } else {
+              const manifestItems = [];
+              const allPayloads = [];
+
+              for (let idx = 0; idx < selectedFiles.length; idx++) {
+                if (cancelled) throw new Error("تم إيقاف العملية يدويًا.");
+                const file = selectedFiles[idx];
+                const safeName = file.name.replace(/[\\/]+/g, "_").replace(/\.\./g, "_");
+                const fileDir = "tmp/" + jobId + "/f" + idx;
+
+                if (file.size > CHUNK_SIZE) {
+                  const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+                  for (let c = 0; c < totalChunks; c++) {
+                    if (cancelled) throw new Error("تم إيقاف العملية يدويًا.");
+                    setStatus("تجهيز الملف " + (idx + 1) + " من " + selectedFiles.length + " (الجزء " + (c + 1) + "/" + totalChunks + ") — لا تغلق التطبيق...");
+                    const chunk = file.slice(c * CHUNK_SIZE, Math.min((c + 1) * CHUNK_SIZE, file.size));
+                    const base64Chunk = await blobToBase64(chunk);
+                    const partName = "part-" + String(c).padStart(3, "0");
+                    allPayloads.push({ path: fileDir + "/" + partName, base64: base64Chunk });
+                  }
+                  manifestItems.push({ kind: "repo", name: safeName, dir: fileDir, chunks: totalChunks });
+                } else {
+                  setStatus("تجهيز الملف " + (idx + 1) + " من " + selectedFiles.length + " (" + file.name + ") — لا تغلق التطبيق...");
+                  const base64Content = await blobToBase64(file);
+                  allPayloads.push({ path: fileDir + "/" + safeName, base64: base64Content });
+                  manifestItems.push({ kind: "repo", name: safeName, dir: fileDir, chunks: 0 });
+                }
+              }
+
+              const manifest = {
+                batch_title: customBatchTitle,
+                items: manifestItems,
+              };
+              const manifestPath = "tmp/" + jobId + "/batch.json";
+              const manifestBlob = new Blob([JSON.stringify(manifest, null, 2)], { type: "application/json" });
+              const manifestBase64 = await blobToBase64(manifestBlob);
+              allPayloads.push({ path: manifestPath, base64: manifestBase64 });
+
+              setStatus("جارٍ رفع " + selectedFiles.length + " ملفات إلى المستودع — لا تغلق التطبيق حتى يكتمل الرفع...");
+              await commitChanges(repo, branch, "chore: upload batch " + jobId, allPayloads, []);
+              uploadedTemps.push(...allPayloads.map((p) => p.path));
+
+              dispatchInputs = {
+                job_id: jobId,
+                file_path: manifestPath,
+                source_url: "",
+                chunks_count: "0",
+                formats: formats,
+              };
+              displayLabel = customBatchTitle || ("دفعة " + selectedFiles.length + " ملفات");
             }
           }
 
@@ -1758,12 +2036,15 @@
             branch: branch,
             formats: formats,
             fileName: displayLabel,
+            totalFiles: totalFiles,
             startedAt: Date.now(),
             runId: null,
           };
           saveActiveJob(activeJob);
 
-          setStatus("تم تشغيل سير العمل. بانتظار المخرجات...");
+          showSafeCloseAlert(repo, jobId);
+
+          setStatus("بدأ التحويل على التوالي في الخادم. يمكنك إغلاق التطبيق الآن أو البقاء لمتابعة النواتج...");
           await pollJob(activeJob, { stayedInApp: true });
         } catch (err) {
           if (uploadedTemps.length > 0) {
@@ -1771,7 +2052,7 @@
           }
           if (cancelled) {
             clearActiveJob();
-            setStatus("تم إيقاف الانتظار. قد يكمل سير العمل في الخلفية.", "error");
+            setStatus("تم إيقاف الانتظار. يكمل سير العمل في الخلفية ويرفع الناتج إلى Releases.", "warn");
           } else {
             setStatus("تعذّر إكمال العملية: " + describeError(err), "error");
           }
@@ -1803,33 +2084,30 @@
       });
 
       els.file.addEventListener("change", () => {
-        const file = els.file.files[0];
-        if (!file) {
-          els.fileName.textContent = "اختر ملف PDF أو صورة";
-          els.fileMeta.textContent = "PDF · PNG · JPG · JPEG (حتى 200 ميجابايت مع التقسيم التلقائي)";
-          els.drop.classList.remove("has-file");
-          els.chunkHint.hidden = true;
-          return;
+        const picked = Array.from(els.file.files || []);
+        if (!picked.length) return;
+        const invalid = picked.filter((f) => !ALLOWED_FILE.test(f.name));
+        if (invalid.length > 0) {
+          setStatus("نوع ملف غير مدعوم (" + invalid[0].name + "). المسموح: PDF أو PNG أو JPG أو JPEG.", "error");
         }
-        if (!ALLOWED_FILE.test(file.name)) {
-          els.file.value = "";
-          els.drop.classList.remove("has-file");
-          els.fileName.textContent = "اختر ملف PDF أو صورة";
-          els.fileMeta.textContent = "PDF · PNG · JPG · JPEG (حتى 200 ميجابايت مع التقسيم التلقائي)";
-          els.chunkHint.hidden = true;
-          setStatus("نوع الملف غير مدعوم. المسموح: PDF أو PNG أو JPG أو JPEG.", "error");
-          return;
-        }
-        els.fileName.textContent = file.name;
-        els.fileMeta.textContent = formatSize(file.size);
-        els.drop.classList.add("has-file");
-        if (file.size > CHUNK_SIZE) {
-          const chunks = Math.ceil(file.size / CHUNK_SIZE);
-          els.chunkHint.textContent = "ملف كبير: سيُقسَّم تلقائيًا إلى " + chunks + " أجزاء أثناء الرفع (أو استخدم خيار «تحويل عبر رابط» لتوفير الوقت).";
-          els.chunkHint.hidden = false;
+        const valid = picked.filter((f) => ALLOWED_FILE.test(f.name));
+        valid.forEach((f) => {
+          const dup = selectedFiles.some((x) => x.name === f.name && x.size === f.size && x.lastModified === f.lastModified);
+          if (!dup) selectedFiles.push(f);
+        });
+        els.file.value = "";
+        renderSelectedFiles();
+      });
+
+      els.sourceUrl.addEventListener("input", () => {
+        const urls = parseSourceUrls();
+        if (urls.length > 1) {
+          els.urlCountHint.textContent = "عدد الروابط: " + urls.length + " (ستُحوَّل على التوالي في إصدار Release واحد).";
+          els.urlCountHint.hidden = false;
         } else {
-          els.chunkHint.hidden = true;
+          els.urlCountHint.hidden = true;
         }
+        updateBatchTitleVisibility();
       });
 
       els.drop.addEventListener("keydown", (event) => {
