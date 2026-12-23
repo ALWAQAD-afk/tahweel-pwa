@@ -356,7 +356,7 @@ jobs:
           failed_entries = []
 
           def publish_item_assets(item_idx, item_display_name, item_work_dir, out_files):
-              nonlocal release_created, batch_title
+              global release_created, batch_title
               stage_dir = f"/tmp/release_stage_{item_idx}"
               shutil.rmtree(stage_dir, ignore_errors=True)
               os.makedirs(stage_dir, exist_ok=True)
