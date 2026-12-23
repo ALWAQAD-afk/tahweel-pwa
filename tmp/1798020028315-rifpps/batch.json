@@ -1,0 +1,17 @@
+{
+  "batch_title": "",
+  "items": [
+    {
+      "kind": "repo",
+      "name": "02_157015.pdf",
+      "dir": "tmp/1798020028315-rifpps/f0",
+      "chunks": 0
+    },
+    {
+      "kind": "repo",
+      "name": "04_157017.pdf",
+      "dir": "tmp/1798020028315-rifpps/f1",
+      "chunks": 0
+    }
+  ]
+}
