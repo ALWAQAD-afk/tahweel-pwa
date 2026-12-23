@@ -6,21 +6,21 @@ on:
   workflow_dispatch:
     inputs:
       job_id:
-        description: "معرّف العملية لحفظ المخرجات في مجلد outputs/<job_id>"
+        description: "معرّف الدفعة لحفظ المخرجات في outputs/<job_id> وإصدار Release واحد"
         required: true
         type: string
       file_path:
-        description: "مسار الملف المؤقت داخل المستودع (tmp/<id>/<filename>)"
+        description: "مسار ملف مفرد (tmp/<id>/<filename>) أو ملف دفعة (tmp/<id>/batch.json)"
         required: false
         default: ""
         type: string
       source_url:
-        description: "رابط مباشر أو Google Drive أو Archive.org لتنزيل الملف"
+        description: "رابط مباشر أو Google Drive أو Archive.org أو Dropbox لتنزيل ملف مفرد"
         required: false
         default: ""
         type: string
       chunks_count:
-        description: "عدد أجزاء الملف المقسّم (0 للملف المفرد)"
+        description: "عدد أجزاء الملف المفرد المقسّم (0 للملف غير المقسّم أو للدفعات)"
         required: false
         default: "0"
         type: string
@@ -40,7 +40,7 @@ concurrency:
 jobs:
   convert:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 360
     env:
       GH_TOKEN: ${{ github.token }}
       JOB_ID: ${{ inputs.job_id }}
@@ -79,270 +79,435 @@ jobs:
           fi
           DIST="$(dirname "$BIN")"
           install -m 0755 "$BIN" ./tahweel
-          # مكتبة PDFium يجب أن تبقى بجانب الملف التنفيذي (كما ينص README).
           if [ -f "${DIST}/libpdfium.so" ]; then
             install -m 0644 "${DIST}/libpdfium.so" ./libpdfium.so
           fi
 
-      - name: جلب الملف المطلوب (من رابط مباشر أو من المستودع)
+      - name: تحويل الملفات على التوالي ونشرها في إصدار Release واحد
         run: |
           set -euo pipefail
-          if ! [[ "$JOB_ID" =~ ^[A-Za-z0-9._-]+$ ]]; then
-            echo "job_id غير صالح: $JOB_ID" >&2
-            exit 1
-          fi
-
-          mkdir -p work
+          chmod +x ./tahweel
           : > /tmp/temp_files_to_delete.tsv
+          mkdir -p work_all
 
-          if [ -n "${SOURCE_URL}" ]; then
-            if [[ "$SOURCE_URL" == *$'\n'* ]] || ! [[ "$SOURCE_URL" =~ ^https?:// ]]; then
-              echo "رابط غير صالح: $SOURCE_URL" >&2
-              exit 1
-            fi
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import re
+          import shutil
+          import subprocess
+          import sys
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          from concurrent.futures import ThreadPoolExecutor
 
-            DOWNLOAD_URL="$(python3 - "$SOURCE_URL" <<'PY'
-          import json, re, sys, urllib.parse, urllib.request
+          repo = os.environ["GITHUB_REPOSITORY"]
+          branch = os.environ["GITHUB_REF_NAME"]
+          job_id = os.environ["JOB_ID"].strip()
+          file_path = os.environ.get("FILE_PATH", "").strip()
+          source_url = os.environ.get("SOURCE_URL", "").strip()
+          chunks_count = int(os.environ.get("CHUNKS_COUNT", "0") or "0")
+          formats = os.environ.get("FORMATS", "docx,txt").strip() or "docx,txt"
+          gh_token = os.environ["GH_TOKEN"]
+          tahweel_token = os.environ.get("TAHWEEL_TOKEN", "")
+          server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+          run_id = os.environ.get("GITHUB_RUN_ID", "")
 
-          url = sys.argv[1].strip()
-          parsed = urllib.parse.urlparse(url)
-          host = (parsed.netloc or "").lower()
+          if not re.match(r"^[A-Za-z0-9._-]+$", job_id):
+              print(f"job_id غير صالح: {job_id}", file=sys.stderr)
+              sys.exit(1)
+          if not tahweel_token:
+              print("السر TAHWEEL_TOKEN فارغ أو غير مضبوط.", file=sys.stderr)
+              sys.exit(1)
 
-          # Google Drive
-          if "drive.google.com" in host or "drive.usercontent.google.com" in host:
-              m = re.search(r"/file/d/([A-Za-z0-9_-]+)", parsed.path)
-              if not m:
-                  qs = urllib.parse.parse_qs(parsed.query)
-                  fid = (qs.get("id") or [""])[0]
+          api = f"https://api.github.com/repos/{repo}"
+          encoded_ref = urllib.parse.quote(branch, safe="")
+          temp_paths_to_delete = []
+
+          def record_temp_delete(path):
+              if path and path not in temp_paths_to_delete:
+                  temp_paths_to_delete.append(path)
+                  with open("/tmp/temp_files_to_delete.tsv", "a", encoding="utf-8") as fh:
+                      fh.write(f"\t\t{path}\n")
+
+          def gh_api(method, path, payload=None, accept="application/vnd.github+json", raw=False):
+              data = json.dumps(payload).encode("utf-8") if payload is not None else None
+              headers = {
+                  "Authorization": f"Bearer {gh_token}",
+                  "Accept": accept,
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "tahweel-pwa",
+              }
+              if data is not None:
+                  headers["Content-Type"] = "application/json"
+              last_err = None
+              for attempt in range(4):
+                  try:
+                      req = urllib.request.Request(api + path, data=data, method=method, headers=headers)
+                      with urllib.request.urlopen(req, timeout=180) as resp:
+                          body = resp.read()
+                          if raw:
+                              return body
+                          return json.loads(body) if body else None
+                  except urllib.error.HTTPError as err:
+                      last_err = err
+                      if err.code in (408, 429, 500, 502, 503, 504) and attempt < 3:
+                          time.sleep(2 * (attempt + 1))
+                          continue
+                      raise
+                  except Exception as err:
+                      last_err = err
+                      if attempt < 3:
+                          time.sleep(2 * (attempt + 1))
+                          continue
+                      raise
+              raise last_err
+
+          def encode_repo_path(p):
+              return "/".join(urllib.parse.quote(seg, safe="") for seg in p.split("/"))
+
+          def resolve_download_url(url):
+              url = url.strip()
+              parsed = urllib.parse.urlparse(url)
+              host = (parsed.netloc or "").lower()
+
+              if "drive.google.com" in host or "drive.usercontent.google.com" in host:
+                  m = re.search(r"/file/d/([A-Za-z0-9_-]+)", parsed.path)
+                  fid = m.group(1) if m else (urllib.parse.parse_qs(parsed.query).get("id") or [""])[0]
+                  if fid:
+                      return f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
+
+              if "archive.org" in host and parsed.path.startswith("/details/"):
+                  ident = parsed.path.split("/details/", 1)[1].strip("/").split("/")[0]
+                  if ident:
+                      req = urllib.request.Request(
+                          f"https://archive.org/metadata/{urllib.parse.quote(ident)}",
+                          headers={"User-Agent": "Mozilla/5.0"},
+                      )
+                      with urllib.request.urlopen(req, timeout=25) as resp:
+                          meta = json.loads(resp.read().decode("utf-8", errors="replace"))
+                      pdfs = [
+                          f for f in meta.get("files", [])
+                          if isinstance(f, dict) and str(f.get("name", "")).lower().endswith(".pdf")
+                      ]
+                      if pdfs:
+                          pdfs.sort(key=lambda f: int(f.get("size") or 0), reverse=True)
+                          pdf_name = pdfs[0]["name"]
+                          encoded_name = "/".join(urllib.parse.quote(p) for p in pdf_name.split("/"))
+                          return f"https://archive.org/download/{urllib.parse.quote(ident)}/{encoded_name}"
+
+              if "dropbox.com" in host:
+                  qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+                  qs["dl"] = ["1"]
+                  new_query = urllib.parse.urlencode(qs, doseq=True)
+                  return urllib.parse.urlunparse(parsed._replace(query=new_query))
+
+              return url
+
+          def download_from_url(raw_url, work_dir):
+              if "\n" in raw_url or not re.match(r"^https?://", raw_url):
+                  raise ValueError(f"رابط غير صالح: {raw_url}")
+              dl_url = resolve_download_url(raw_url)
+              tmp_file = "/tmp/downloaded_file"
+              hdr_file = "/tmp/dl_headers.txt"
+              for p in (tmp_file, hdr_file):
+                  if os.path.exists(p):
+                      os.remove(p)
+
+              subprocess.run(
+                  [
+                      "curl", "-fsSL", "--retry", "3", "--retry-delay", "2",
+                      "-A", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+                      "-D", hdr_file,
+                      "-o", tmp_file,
+                      dl_url,
+                  ],
+                  check=True,
+              )
+              if not os.path.exists(tmp_file) or os.path.getsize(tmp_file) == 0:
+                  raise RuntimeError("الملف الذي نُزّل فارغ.")
+
+              mime = subprocess.check_output(["file", "-b", "--mime-type", tmp_file], text=True).strip()
+              ext_map = {
+                  "application/pdf": ".pdf",
+                  "image/png": ".png",
+                  "image/jpeg": ".jpg",
+              }
+              if mime in ("text/html", "application/xhtml+xml"):
+                  raise RuntimeError("الرابط أعاد صفحة ويب وليس ملفًا مباشرًا.")
+              detected_ext = ext_map.get(mime, "")
+
+              name = ""
+              try:
+                  with open(hdr_file, "r", encoding="utf-8", errors="replace") as fh:
+                      text = fh.read()
+                  matches = re.findall(r"(?im)^content-disposition:\s*(.+)$", text)
+                  if matches:
+                      cd = matches[-1]
+                      m_star = re.search(r"filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\r\n]+)", cd)
+                      if m_star:
+                          name = urllib.parse.unquote(m_star.group(1).strip().strip('"'))
+                      else:
+                          m_q = re.search(r'filename\s*=\s*"([^"]+)"', cd)
+                          m_u = re.search(r"filename\s*=\s*([^;\r\n]+)", cd)
+                          raw = m_q.group(1) if m_q else (m_u.group(1) if m_u else "")
+                          name = urllib.parse.unquote(raw.strip().strip('"'))
+              except Exception:
+                  pass
+
+              if not name:
+                  base = os.path.basename(urllib.parse.urlparse(dl_url).path)
+                  if base and base not in ("download", "uc", "view"):
+                      name = urllib.parse.unquote(base)
+
+              name = re.sub(r"[\\/\r\n\t]+", "_", name).replace("..", "_").strip(" .") or "document"
+              allowed = (".pdf", ".png", ".jpg", ".jpeg")
+              if not name.lower().endswith(allowed):
+                  name += detected_ext or ".pdf"
+
+              if not detected_ext and not name.lower().endswith(allowed):
+                  raise RuntimeError(f"نوع الملف غير مدعوم ({mime}).")
+
+              dst = os.path.join(work_dir, name)
+              shutil.move(tmp_file, dst)
+              if os.path.exists(hdr_file):
+                  os.remove(hdr_file)
+              return name
+
+          def download_from_repo(dir_path, file_name, chunks, work_dir):
+              if ".." in dir_path or not re.match(r"^tmp/[A-Za-z0-9._/-]+$", dir_path):
+                  raise ValueError(f"مسار غير صالح: {dir_path}")
+              if chunks < 0 or chunks > 50:
+                  raise ValueError(f"chunks غير صالح: {chunks}")
+
+              safe_name = re.sub(r"[\\/\r\n\t]+", "_", file_name).replace("..", "_").strip(" .") or "document.pdf"
+              dst = os.path.join(work_dir, safe_name)
+
+              if chunks > 0:
+                  part_paths = [f"{dir_path}/part-{i:03d}" for i in range(chunks)]
+                  for p in part_paths:
+                      record_temp_delete(p)
+
+                  def fetch_part(p):
+                      return gh_api("GET", f"/contents/{encode_repo_path(p)}?ref={encoded_ref}", accept="application/vnd.github.raw+json", raw=True)
+
+                  with ThreadPoolExecutor(max_workers=8) as pool:
+                      blobs = list(pool.map(fetch_part, part_paths))
+
+                  with open(dst, "wb") as out_fh:
+                      for b in blobs:
+                          out_fh.write(b)
               else:
-                  fid = m.group(1)
-              if fid:
-                  print(f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t")
-                  sys.exit(0)
+                  full_path = f"{dir_path}/{file_name}"
+                  record_temp_delete(full_path)
+                  raw_bytes = gh_api("GET", f"/contents/{encode_repo_path(full_path)}?ref={encoded_ref}", accept="application/vnd.github.raw+json", raw=True)
+                  with open(dst, "wb") as out_fh:
+                      out_fh.write(raw_bytes)
 
-          # Archive.org details page -> resolve largest PDF
-          if "archive.org" in host and parsed.path.startswith("/details/"):
-              ident = parsed.path.split("/details/", 1)[1].strip("/").split("/")[0]
-              if ident:
-                  req = urllib.request.Request(
-                      f"https://archive.org/metadata/{urllib.parse.quote(ident)}",
-                      headers={"User-Agent": "Mozilla/5.0"}
-                  )
-                  with urllib.request.urlopen(req, timeout=25) as resp:
-                      meta = json.loads(resp.read().decode("utf-8", errors="replace"))
-                  pdfs = [
-                      f for f in meta.get("files", [])
-                      if isinstance(f, dict) and str(f.get("name", "")).lower().endswith(".pdf")
-                  ]
-                  if pdfs:
-                      pdfs.sort(key=lambda f: int(f.get("size") or 0), reverse=True)
-                      pdf_name = pdfs[0]["name"]
-                      encoded_name = "/".join(urllib.parse.quote(p) for p in pdf_name.split("/"))
-                      print(f"https://archive.org/download/{urllib.parse.quote(ident)}/{encoded_name}")
-                      sys.exit(0)
+              return safe_name
 
-          # Dropbox
-          if "dropbox.com" in host:
-              qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
-              qs["dl"] = ["1"]
-              new_query = urllib.parse.urlencode(qs, doseq=True)
-              print(urllib.parse.urlunparse(parsed._replace(query=new_query)))
-              sys.exit(0)
+          # 1. Load batch manifest or construct single-item batch
+          batch_title = ""
+          items = []
 
-          print(url)
-          PY
-            )"
+          if file_path and file_path.endswith("/batch.json"):
+              if ".." in file_path or not re.match(r"^tmp/[A-Za-z0-9._-]+/batch\.json$", file_path):
+                  print(f"مسار الدفعة غير صالح: {file_path}", file=sys.stderr)
+                  sys.exit(1)
+              record_temp_delete(file_path)
+              raw_manifest = gh_api("GET", f"/contents/{encode_repo_path(file_path)}?ref={encoded_ref}", accept="application/vnd.github.raw+json", raw=True)
+              manifest = json.loads(raw_manifest.decode("utf-8"))
+              batch_title = str(manifest.get("batch_title") or "").strip()
+              items = manifest.get("items") or []
+          elif source_url:
+              items = [{"kind": "url", "url": source_url}]
+          elif file_path:
+              if ".." in file_path or not re.match(r"^tmp/[A-Za-z0-9._-]+/[^/]+$", file_path):
+                  print(f"file_path غير صالح: {file_path}", file=sys.stderr)
+                  sys.exit(1)
+              items = [{
+                  "kind": "repo",
+                  "dir": os.path.dirname(file_path),
+                  "name": os.path.basename(file_path),
+                  "chunks": chunks_count,
+              }]
+          else:
+              print("لم يُمرّر ملف أو رابط للتحويل.", file=sys.stderr)
+              sys.exit(1)
 
-            echo "جارٍ تنزيل الملف من الرابط..."
-            curl -fsSL --retry 3 --retry-delay 2 \
-              -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36" \
-              -D /tmp/dl_headers.txt \
-              -o /tmp/downloaded_file \
-              "$DOWNLOAD_URL"
+          if not items:
+              print("قائمة الملفات في الدفعة فارغة.", file=sys.stderr)
+              sys.exit(1)
 
-            if [ ! -s /tmp/downloaded_file ]; then
-              echo "الملف الذي تم تنزيله فارغ." >&2
-              exit 1
-            fi
+          # Prepare Google Drive OAuth token file once for the sequential run
+          with open("google-token.json", "w", encoding="utf-8") as fh:
+              fh.write(tahweel_token)
+          os.chmod("google-token.json", 0o600)
 
-            MIME="$(file -b --mime-type /tmp/downloaded_file || echo application/octet-stream)"
-            echo "نوع الملف المكتشف: $MIME"
+          tag = f"conv-{job_id}"
+          run_url = f"{server_url}/{repo}/actions/runs/{run_id}" if run_id else ""
+          release_created = False
+          used_release_names = set()
+          used_work_all_names = set()
+          succeeded_names = []
+          failed_entries = []
 
-            case "$MIME" in
-              application/pdf) EXT=".pdf" ;;
-              image/png) EXT=".png" ;;
-              image/jpeg) EXT=".jpg" ;;
-              text/html|application/xhtml+xml)
-                echo "الرابط أعاد صفحة ويب وليس ملفًا مباشرًا. تأكد أن الرابط عام ومباشر (مثل Anyone with the link في Google Drive)." >&2
-                exit 1
-                ;;
-              *)
-                EXT=""
-                ;;
-            esac
+          def publish_item_assets(item_idx, item_display_name, item_work_dir, out_files):
+              nonlocal release_created, batch_title
+              stage_dir = f"/tmp/release_stage_{item_idx}"
+              shutil.rmtree(stage_dir, ignore_errors=True)
+              os.makedirs(stage_dir, exist_ok=True)
 
-            FILE_NAME="$(python3 - "$DOWNLOAD_URL" /tmp/dl_headers.txt "$EXT" <<'PY'
-          import os, re, sys, urllib.parse
+              asset_args = []
+              for sub_idx, orig_name in enumerate(out_files, start=1):
+                  stem, ext = os.path.splitext(orig_name)
+                  ascii_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-")
+                  if not ascii_stem:
+                      ascii_stem = f"part{item_idx:02d}-{job_id}"
+                  elif len(items) > 1:
+                      ascii_stem = f"p{item_idx:02d}-{ascii_stem}"
+                  safe_ext = re.sub(r"[^A-Za-z0-9.]+", "", ext) or ".bin"
+                  candidate = f"{ascii_stem}{safe_ext}"
+                  counter = 2
+                  while candidate.lower() in used_release_names:
+                      candidate = f"{ascii_stem}-{counter}{safe_ext}"
+                      counter += 1
+                  used_release_names.add(candidate.lower())
 
-          url, headers_path, detected_ext = sys.argv[1], sys.argv[2], sys.argv[3]
-          name = ""
+                  dst = os.path.join(stage_dir, candidate)
+                  shutil.copy2(os.path.join(item_work_dir, orig_name), dst)
+                  asset_args.append(f"{dst}#{orig_name}")
+
+              if not batch_title:
+                  first_stem = os.path.splitext(item_display_name)[0].strip() or f"تحويل {job_id}"
+                  if len(items) > 1:
+                      batch_title = f"{first_stem} (+ {len(items) - 1} ملفات)"
+                  else:
+                      batch_title = first_stem
+
+              notes_lines = [
+                  f"دفعة تحويل على التوالي ({len(items)} ملفات)" if len(items) > 1 else f"نواتج تحويل الملف: **{item_display_name}**",
+                  f"- معرّف العملية: `{job_id}`",
+                  f"- الصيغ المطلوبة: `{formats}`",
+              ]
+              if run_url:
+                  notes_lines.append(f"- سجل التشغيل: {run_url}")
+              notes = "\n".join(notes_lines)
+
+              for attempt in range(3):
+                  if not release_created:
+                      cmd = ["gh", "release", "create", tag, *asset_args, "--title", batch_title, "--notes", notes]
+                  else:
+                      cmd = ["gh", "release", "upload", tag, *asset_args, "--clobber"]
+                  proc = subprocess.run(cmd, capture_output=True, text=True)
+                  if proc.returncode == 0:
+                      release_created = True
+                      print(f"رُفعت نواتج الجزء {item_idx} إلى Release ({tag}):", ", ".join(out_files))
+                      break
+                  stderr = (proc.stderr or "").strip()
+                  if not release_created and "already exists" in stderr.lower():
+                      release_created = True
+                      continue
+                  if attempt < 2:
+                      time.sleep(2 * (attempt + 1))
+                      continue
+                  raise RuntimeError(f"فشل رفع مرفقات Release ({tag}): {stderr}")
+
+              shutil.rmtree(stage_dir, ignore_errors=True)
 
           try:
-              with open(headers_path, "r", encoding="utf-8", errors="replace") as fh:
-                  text = fh.read()
-              matches = re.findall(r"(?im)^content-disposition:\s*(.+)$", text)
-              if matches:
-                  cd = matches[-1]
-                  m_star = re.search(r"filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\r\n]+)", cd)
-                  if m_star:
-                      name = urllib.parse.unquote(m_star.group(1).strip().strip('"'))
-                  else:
-                      m_q = re.search(r'filename\s*=\s*"([^"]+)"', cd)
-                      m_u = re.search(r"filename\s*=\s*([^;\r\n]+)", cd)
-                      raw = m_q.group(1) if m_q else (m_u.group(1) if m_u else "")
-                      name = urllib.parse.unquote(raw.strip().strip('"'))
-          except Exception:
-              pass
+              total = len(items)
+              for idx, item in enumerate(items, start=1):
+                  item_work_dir = f"work_item_{idx}"
+                  shutil.rmtree(item_work_dir, ignore_errors=True)
+                  os.makedirs(item_work_dir, exist_ok=True)
+                  kind = item.get("kind", "repo")
+                  label = item.get("name") or item.get("url") or f"file-{idx}"
+                  print(f"\n=== [{idx}/{total}] بدء تحويل: {label} ===")
 
-          if not name:
-              path = urllib.parse.urlparse(url).path
-              base = os.path.basename(path)
-              if base and base not in ("download", "uc", "view"):
-                  name = urllib.parse.unquote(base)
+                  try:
+                      if kind == "url":
+                          local_name = download_from_url(item["url"], item_work_dir)
+                      else:
+                          local_name = download_from_repo(
+                              item["dir"],
+                              item["name"],
+                              int(item.get("chunks") or 0),
+                              item_work_dir,
+                          )
 
-          name = re.sub(r"[\\/\r\n\t]+", "_", name).replace("..", "_").strip(" .")
-          if not name:
-              name = "document"
+                      input_file_path = os.path.join(item_work_dir, local_name)
+                      subprocess.run(
+                          [
+                              "./tahweel",
+                              input_file_path,
+                              "--recognizer", "drive-oauth",
+                              "--drive-token", "google-token.json",
+                              "-f", formats,
+                          ],
+                          check=True,
+                      )
+                      if os.path.exists(input_file_path):
+                          os.remove(input_file_path)
 
-          allowed = (".pdf", ".png", ".jpg", ".jpeg")
-          if not name.lower().endswith(allowed):
-              if detected_ext:
-                  name += detected_ext
-              else:
-                  name += ".pdf"
+                      out_files = sorted(
+                          f for f in os.listdir(item_work_dir)
+                          if os.path.isfile(os.path.join(item_work_dir, f))
+                      )
+                      if not out_files:
+                          raise RuntimeError("لم تُنتج الأداة أي ملفات مخرجات لهذا الملف.")
 
-          print(name)
+                      # Immediately attach outputs to the single batch Release
+                      publish_item_assets(idx, local_name, item_work_dir, out_files)
+
+                      # Copy into work_all/ for in-app outputs/ commit
+                      for f in out_files:
+                          target_name = f
+                          if target_name in used_work_all_names:
+                              stem, ext = os.path.splitext(f)
+                              target_name = f"{stem}_{idx}{ext}"
+                          used_work_all_names.add(target_name)
+                          shutil.copy2(os.path.join(item_work_dir, f), os.path.join("work_all", target_name))
+
+                      succeeded_names.append(local_name)
+                  except Exception as exc:
+                      print(f"تعذّر تحويل [{idx}/{total}] ({label}): {exc}", file=sys.stderr)
+                      failed_entries.append((label, str(exc)))
+                  finally:
+                      shutil.rmtree(item_work_dir, ignore_errors=True)
+          finally:
+              if os.path.exists("google-token.json"):
+                  os.remove("google-token.json")
+
+          # Update release notes with final batch summary if multiple items
+          if release_created and len(items) > 1:
+              summary_lines = [
+                  f"اكتمل تحويل الدفعة على التوالي: **{len(succeeded_names)} من {len(items)}**.",
+                  f"- معرّف العملية: `{job_id}`",
+                  f"- الصيغ المطلوبة: `{formats}`",
+              ]
+              if succeeded_names:
+                  summary_lines.append("\n### الملفات المنجزة:")
+                  for n in succeeded_names:
+                      summary_lines.append(f"- {n}")
+              if failed_entries:
+                  summary_lines.append("\n### ملفات تعذّر تحويلها:")
+                  for lbl, err in failed_entries:
+                      summary_lines.append(f"- {lbl}: {err}")
+              if run_url:
+                  summary_lines.append(f"\n- سجل التشغيل: {run_url}")
+              subprocess.run(
+                  ["gh", "release", "edit", tag, "--notes", "\n".join(summary_lines)],
+                  check=False,
+              )
+
+          if not succeeded_names:
+              print("فشل تحويل جميع ملفات الدفعة.", file=sys.stderr)
+              sys.exit(1)
           PY
-            )"
-
-            if [ -z "$EXT" ] && ! [[ "${FILE_NAME,,}" =~ \.(pdf|png|jpe?g)$ ]]; then
-              echo "نوع الملف غير مدعوم (${MIME}). المسموح: PDF أو PNG أو JPG أو JPEG." >&2
-              exit 1
-            fi
-
-            mv /tmp/downloaded_file "work/${FILE_NAME}"
-            rm -f /tmp/dl_headers.txt
-            echo "تم حفظ الملف: work/${FILE_NAME}"
-          else
-            if [[ "$FILE_PATH" == *$'\n'* ]] || [[ "$FILE_PATH" == *".."* ]] || ! [[ "$FILE_PATH" =~ ^tmp/[A-Za-z0-9._-]+/[^/]+$ ]]; then
-              echo "file_path غير صالح: $FILE_PATH" >&2
-              exit 1
-            fi
-
-            CHUNKS="${CHUNKS_COUNT:-0}"
-            if ! [[ "$CHUNKS" =~ ^[0-9]+$ ]] || [ "$CHUNKS" -gt 50 ]; then
-              echo "chunks_count غير صالح: $CHUNKS" >&2
-              exit 1
-            fi
-
-            API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
-            AUTH=(
-              -H "Authorization: Bearer ${GH_TOKEN}"
-              -H "X-GitHub-Api-Version: 2022-11-28"
-            )
-
-            DIR_PATH="$(dirname "$FILE_PATH")"
-            FILE_NAME="$(basename "$FILE_PATH")"
-            ENCODED_DIR="$(printf '%s' "$DIR_PATH" | jq -Rr 'split("/") | map(@uri) | join("/")')"
-            ENCODED_FILE="$(printf '%s' "$FILE_PATH" | jq -Rr 'split("/") | map(@uri) | join("/")')"
-            ENCODED_REF="$(printf '%s' "$GITHUB_REF_NAME" | jq -Rr '@uri')"
-
-            curl -fsSL --retry 3 --retry-delay 2 \
-              "${AUTH[@]}" \
-              -H "Accept: application/vnd.github+json" \
-              "${API}/contents/${ENCODED_DIR}?ref=${ENCODED_REF}" \
-              -o /tmp/dir_listing.json
-
-            if [ "$CHUNKS" -gt 0 ]; then
-              echo "تنزيل ${CHUNKS} أجزاء بالتوازي وتجميعها في work/${FILE_NAME}..."
-              mkdir -p /tmp/chunks
-              : > /tmp/chunks_jobs.tsv
-              for ((i = 0; i < CHUNKS; i++)); do
-                PART_NAME="$(printf 'part-%03d' "$i")"
-                PART_SHA="$(jq -r --arg name "$PART_NAME" '.[] | select(.name == $name) | .sha' /tmp/dir_listing.json | head -n 1)"
-                if [ -z "$PART_SHA" ] || [ "$PART_SHA" = "null" ]; then
-                  echo "لم يتم العثور على الجزء '${PART_NAME}' في ${DIR_PATH}." >&2
-                  exit 1
-                fi
-                ENCODED_PART="${ENCODED_DIR}/${PART_NAME}"
-                printf '%s\t%s\t%s\n' "$ENCODED_PART" "$PART_SHA" "${DIR_PATH}/${PART_NAME}" >> /tmp/temp_files_to_delete.tsv
-                printf '%s\t%s\n' "$ENCODED_PART" "$PART_NAME" >> /tmp/chunks_jobs.tsv
-              done
-
-              export API GH_TOKEN ENCODED_REF
-              xargs -a /tmp/chunks_jobs.tsv -P 8 -n 2 bash -c '
-                set -euo pipefail
-                enc_part="$1"
-                part_name="$2"
-                curl -fsSL --retry 3 --retry-delay 2 \
-                  -H "Authorization: Bearer ${GH_TOKEN}" \
-                  -H "X-GitHub-Api-Version: 2022-11-28" \
-                  -H "Accept: application/vnd.github.raw+json" \
-                  "${API}/contents/${enc_part}?ref=${ENCODED_REF}" \
-                  -o "/tmp/chunks/${part_name}"
-              ' _
-
-              : > "work/${FILE_NAME}"
-              for ((i = 0; i < CHUNKS; i++)); do
-                PART_NAME="$(printf 'part-%03d' "$i")"
-                cat "/tmp/chunks/${PART_NAME}" >> "work/${FILE_NAME}"
-              done
-              rm -rf /tmp/chunks /tmp/chunks_jobs.tsv
-            else
-              FILE_SHA="$(jq -r --arg name "$FILE_NAME" '.[] | select(.name == $name) | .sha' /tmp/dir_listing.json | head -n 1)"
-              if [ -z "$FILE_SHA" ] || [ "$FILE_SHA" = "null" ]; then
-                echo "لم يتم العثور على الملف '$FILE_PATH' في الفرع ${GITHUB_REF_NAME}." >&2
-                exit 1
-              fi
-              printf '%s\t%s\t%s\n' "$ENCODED_FILE" "$FILE_SHA" "$FILE_PATH" >> /tmp/temp_files_to_delete.tsv
-
-              curl -fsSL --retry 3 --retry-delay 2 \
-                "${AUTH[@]}" \
-                -H "Accept: application/vnd.github.raw+json" \
-                "${API}/contents/${ENCODED_FILE}?ref=${ENCODED_REF}" \
-                -o "work/${FILE_NAME}"
-            fi
-            rm -f /tmp/dir_listing.json
-          fi
-
-          {
-            echo "FILE_NAME<<EOF_TAHWEEL_NAME"
-            echo "${FILE_NAME}"
-            echo "EOF_TAHWEEL_NAME"
-          } >> "$GITHUB_ENV"
-
-      - name: التحويل عبر Google Drive OAuth
-        run: |
-          set -euo pipefail
-          if [ -z "${TAHWEEL_TOKEN}" ]; then
-            echo "السر TAHWEEL_TOKEN فارغ أو غير مضبوط." >&2
-            exit 1
-          fi
-
-          chmod +x ./tahweel
-          trap 'rm -f google-token.json "work/${FILE_NAME}"' EXIT
-          printf '%s' "$TAHWEEL_TOKEN" > google-token.json
-          chmod 600 google-token.json
-
-          ./tahweel "work/${FILE_NAME}" \
-            --recognizer drive-oauth \
-            --drive-token google-token.json \
-            -f "$FORMATS"
-
-          rm -f google-token.json "work/${FILE_NAME}"
-          trap - EXIT
-
-          ls -la work
 
       - name: رفع المخرجات إلى مجلد outputs عبر Git Data API (commit واحد)
         run: |
@@ -376,15 +541,15 @@ jobs:
                   return json.loads(body) if body else None
 
           files = sorted(
-              f for f in os.listdir("work")
-              if os.path.isfile(os.path.join("work", f))
+              f for f in os.listdir("work_all")
+              if os.path.isfile(os.path.join("work_all", f))
           )
           if not files:
-              print("لم تنتج الأداة أي ملفات في work/.", file=sys.stderr)
+              print("لم تنتج الأداة أي ملفات في work_all/.", file=sys.stderr)
               sys.exit(1)
 
           def upload_blob(name):
-              with open(os.path.join("work", name), "rb") as fh:
+              with open(os.path.join("work_all", name), "rb") as fh:
                   content = base64.b64encode(fh.read()).decode("ascii")
               sha = request("POST", "/git/blobs", {"content": content, "encoding": "base64"})["sha"]
               print("رفع:", name)
@@ -415,86 +580,6 @@ jobs:
                   raise
           else:
               sys.exit(1)
-          PY
-
-      - name: نشر المخرجات في GitHub Releases
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import os, re, shutil, subprocess, sys, time
-
-          job_id = os.environ["JOB_ID"]
-          file_name = os.environ.get("FILE_NAME", "").strip()
-          formats = os.environ.get("FORMATS", "").strip()
-          repo = os.environ["GITHUB_REPOSITORY"]
-          server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
-          run_id = os.environ.get("GITHUB_RUN_ID", "")
-
-          files = sorted(
-              f for f in os.listdir("work")
-              if os.path.isfile(os.path.join("work", f))
-          )
-          if not files:
-              print("لا توجد ملفات مخرجات لنشرها في Releases.", file=sys.stderr)
-              sys.exit(1)
-
-          tag = f"conv-{job_id}"
-          base_title = os.path.splitext(file_name)[0].strip() if file_name else ""
-          title = base_title or f"تحويل {job_id}"
-          run_url = f"{server_url}/{repo}/actions/runs/{run_id}" if run_id else ""
-          notes_lines = [
-              f"نواتج تحويل الملف: **{file_name or job_id}**",
-              f"- معرّف العملية: `{job_id}`",
-              f"- الصيغ المطلوبة: `{formats}`",
-          ]
-          if run_url:
-              notes_lines.append(f"- سجل التشغيل: {run_url}")
-          notes = "\n".join(notes_lines)
-
-          stage_dir = "/tmp/release_assets"
-          shutil.rmtree(stage_dir, ignore_errors=True)
-          os.makedirs(stage_dir, exist_ok=True)
-
-          asset_args = []
-          used_names = set()
-          for idx, orig_name in enumerate(files, start=1):
-              stem, ext = os.path.splitext(orig_name)
-              ascii_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-")
-              if not ascii_stem:
-                  ascii_stem = f"tahweel-{job_id}"
-              safe_ext = re.sub(r"[^A-Za-z0-9.]+", "", ext) or ".bin"
-              candidate = f"{ascii_stem}{safe_ext}"
-              if candidate.lower() in used_names:
-                  candidate = f"{ascii_stem}-{idx}{safe_ext}"
-              used_names.add(candidate.lower())
-
-              dst = os.path.join(stage_dir, candidate)
-              shutil.copy2(os.path.join("work", orig_name), dst)
-              asset_args.append(f"{dst}#{orig_name}")
-
-          cmd = ["gh", "release", "create", tag, *asset_args, "--title", title, "--notes", notes]
-          for attempt in range(3):
-              proc = subprocess.run(cmd, capture_output=True, text=True)
-              if proc.returncode == 0:
-                  print("تم نشر المخرجات في Release:", tag)
-                  if proc.stdout.strip():
-                      print(proc.stdout.strip())
-                  break
-              stderr = (proc.stderr or "").strip()
-              if "already exists" in stderr.lower():
-                  up_cmd = ["gh", "release", "upload", tag, *asset_args, "--clobber"]
-                  up_proc = subprocess.run(up_cmd, capture_output=True, text=True)
-                  if up_proc.returncode == 0:
-                      print("تم تحديث مرفقات Release:", tag)
-                      break
-                  stderr = (up_proc.stderr or "").strip()
-              if attempt < 2:
-                  time.sleep(2 * (attempt + 1))
-                  continue
-              print(f"فشل نشر Release ({tag}): {stderr}", file=sys.stderr)
-              sys.exit(proc.returncode or 1)
-
-          shutil.rmtree(stage_dir, ignore_errors=True)
           PY
 
       - name: حذف الملفات المؤقتة من المستودع (commit واحد)
