@@ -399,9 +399,9 @@ jobs:
 
               for attempt in range(3):
                   if not release_created:
-                      cmd = ["gh", "release", "create", tag, *asset_args, "--title", batch_title, "--notes", notes]
+                      cmd = ["gh", "release", "create", tag, *asset_args, "-R", repo, "--target", branch, "--title", batch_title, "--notes", notes]
                   else:
-                      cmd = ["gh", "release", "upload", tag, *asset_args, "--clobber"]
+                      cmd = ["gh", "release", "upload", tag, *asset_args, "-R", repo, "--clobber"]
                   proc = subprocess.run(cmd, capture_output=True, text=True)
                   if proc.returncode == 0:
                       release_created = True
@@ -500,7 +500,7 @@ jobs:
               if run_url:
                   summary_lines.append(f"\n- سجل التشغيل: {run_url}")
               subprocess.run(
-                  ["gh", "release", "edit", tag, "--notes", "\n".join(summary_lines)],
+                  ["gh", "release", "edit", tag, "-R", repo, "--notes", "\n".join(summary_lines)],
                   check=False,
               )
 
