@@ -417,6 +417,86 @@ jobs:
               sys.exit(1)
           PY
 
+      - name: نشر المخرجات في GitHub Releases
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, shutil, subprocess, sys, time
+
+          job_id = os.environ["JOB_ID"]
+          file_name = os.environ.get("FILE_NAME", "").strip()
+          formats = os.environ.get("FORMATS", "").strip()
+          repo = os.environ["GITHUB_REPOSITORY"]
+          server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+          run_id = os.environ.get("GITHUB_RUN_ID", "")
+
+          files = sorted(
+              f for f in os.listdir("work")
+              if os.path.isfile(os.path.join("work", f))
+          )
+          if not files:
+              print("لا توجد ملفات مخرجات لنشرها في Releases.", file=sys.stderr)
+              sys.exit(1)
+
+          tag = f"conv-{job_id}"
+          base_title = os.path.splitext(file_name)[0].strip() if file_name else ""
+          title = base_title or f"تحويل {job_id}"
+          run_url = f"{server_url}/{repo}/actions/runs/{run_id}" if run_id else ""
+          notes_lines = [
+              f"نواتج تحويل الملف: **{file_name or job_id}**",
+              f"- معرّف العملية: `{job_id}`",
+              f"- الصيغ المطلوبة: `{formats}`",
+          ]
+          if run_url:
+              notes_lines.append(f"- سجل التشغيل: {run_url}")
+          notes = "\n".join(notes_lines)
+
+          stage_dir = "/tmp/release_assets"
+          shutil.rmtree(stage_dir, ignore_errors=True)
+          os.makedirs(stage_dir, exist_ok=True)
+
+          asset_args = []
+          used_names = set()
+          for idx, orig_name in enumerate(files, start=1):
+              stem, ext = os.path.splitext(orig_name)
+              ascii_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-")
+              if not ascii_stem:
+                  ascii_stem = f"tahweel-{job_id}"
+              safe_ext = re.sub(r"[^A-Za-z0-9.]+", "", ext) or ".bin"
+              candidate = f"{ascii_stem}{safe_ext}"
+              if candidate.lower() in used_names:
+                  candidate = f"{ascii_stem}-{idx}{safe_ext}"
+              used_names.add(candidate.lower())
+
+              dst = os.path.join(stage_dir, candidate)
+              shutil.copy2(os.path.join("work", orig_name), dst)
+              asset_args.append(f"{dst}#{orig_name}")
+
+          cmd = ["gh", "release", "create", tag, *asset_args, "--title", title, "--notes", notes]
+          for attempt in range(3):
+              proc = subprocess.run(cmd, capture_output=True, text=True)
+              if proc.returncode == 0:
+                  print("تم نشر المخرجات في Release:", tag)
+                  if proc.stdout.strip():
+                      print(proc.stdout.strip())
+                  break
+              stderr = (proc.stderr or "").strip()
+              if "already exists" in stderr.lower():
+                  up_cmd = ["gh", "release", "upload", tag, *asset_args, "--clobber"]
+                  up_proc = subprocess.run(up_cmd, capture_output=True, text=True)
+                  if up_proc.returncode == 0:
+                      print("تم تحديث مرفقات Release:", tag)
+                      break
+                  stderr = (up_proc.stderr or "").strip()
+              if attempt < 2:
+                  time.sleep(2 * (attempt + 1))
+                  continue
+              print(f"فشل نشر Release ({tag}): {stderr}", file=sys.stderr)
+              sys.exit(proc.returncode or 1)
+
+          shutil.rmtree(stage_dir, ignore_errors=True)
+          PY
+
       - name: حذف الملفات المؤقتة من المستودع (commit واحد)
         if: always()
         run: |
