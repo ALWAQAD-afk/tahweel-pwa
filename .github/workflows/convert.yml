@@ -82,8 +82,10 @@ jobs:
           if [ -f "${DIST}/libpdfium.so" ]; then
             install -m 0644 "${DIST}/libpdfium.so" ./libpdfium.so
           fi
+          rm -rf tahweel.tar.gz tahweel-dist
 
-      - name: تحويل الملفات على التوالي ونشرها في إصدار Release واحد
+      - name: تحويل بالتوازي الأنبوبي ونشر Release وcommit واحد للمخرجات وتنظيف tmp
+        id: process
         run: |
           set -euo pipefail
           chmod +x ./tahweel
@@ -92,12 +94,14 @@ jobs:
 
           python3 - <<'PY'
           import base64
+          import http.client
           import json
           import os
           import re
           import shutil
           import subprocess
           import sys
+          import threading
           import time
           import urllib.error
           import urllib.parse
@@ -123,44 +127,105 @@ jobs:
               print("السر TAHWEEL_TOKEN فارغ أو غير مضبوط.", file=sys.stderr)
               sys.exit(1)
 
-          api = f"https://api.github.com/repos/{repo}"
+          api_prefix = f"/repos/{repo}"
           encoded_ref = urllib.parse.quote(branch, safe="")
           temp_paths_to_delete = []
+          temp_lock = threading.Lock()
+          _tls = threading.local()
+
+          def get_conn():
+              conn = getattr(_tls, "conn", None)
+              if conn is None:
+                  conn = http.client.HTTPSConnection("api.github.com", timeout=180)
+                  _tls.conn = conn
+              return conn
+
+          def reset_conn():
+              conn = getattr(_tls, "conn", None)
+              if conn is not None:
+                  try:
+                      conn.close()
+                  except Exception:
+                      pass
+                  _tls.conn = None
 
           def record_temp_delete(path):
-              if path and path not in temp_paths_to_delete:
-                  temp_paths_to_delete.append(path)
-                  with open("/tmp/temp_files_to_delete.tsv", "a", encoding="utf-8") as fh:
-                      fh.write(f"\t\t{path}\n")
+              if not path:
+                  return
+              with temp_lock:
+                  if path not in temp_paths_to_delete:
+                      temp_paths_to_delete.append(path)
+                      with open("/tmp/temp_files_to_delete.tsv", "a", encoding="utf-8") as fh:
+                          fh.write(f"\t\t{path}\n")
 
-          def gh_api(method, path, payload=None, accept="application/vnd.github+json", raw=False):
-              data = json.dumps(payload).encode("utf-8") if payload is not None else None
+          def gh_api(method, path, payload=None, raw_body=None, accept="application/vnd.github+json", raw=False, out_file=None):
+              body_bytes = raw_body if raw_body is not None else (json.dumps(payload).encode("utf-8") if payload is not None else None)
               headers = {
                   "Authorization": f"Bearer {gh_token}",
                   "Accept": accept,
                   "X-GitHub-Api-Version": "2022-11-28",
                   "User-Agent": "tahweel-pwa",
+                  "Connection": "keep-alive",
               }
-              if data is not None:
+              if body_bytes is not None:
                   headers["Content-Type"] = "application/json"
+              full_path = api_prefix + path
               last_err = None
+
               for attempt in range(4):
                   try:
-                      req = urllib.request.Request(api + path, data=data, method=method, headers=headers)
-                      with urllib.request.urlopen(req, timeout=180) as resp:
-                          body = resp.read()
-                          if raw:
-                              return body
-                          return json.loads(body) if body else None
-                  except urllib.error.HTTPError as err:
+                      conn = get_conn()
+                      conn.request(method, full_path, body=body_bytes, headers=headers)
+                      resp = conn.getresponse()
+                      status = resp.status
+
+                      if status >= 400:
+                          err_body = resp.read().decode("utf-8", errors="replace")[:500]
+                          if status in (301, 302, 303, 307, 308):
+                              pass
+                          elif status in (408, 429, 500, 502, 503, 504) and attempt < 3:
+                              time.sleep(2 * (attempt + 1))
+                              continue
+                          raise RuntimeError(f"GitHub API HTTP {status} on {method} {path}: {err_body}")
+
+                      if status in (301, 302, 303, 307, 308):
+                          loc = resp.getheader("Location")
+                          resp.read()
+                          if not loc:
+                              raise RuntimeError(f"Redirect without Location on {path}")
+                          req = urllib.request.Request(loc, headers={"User-Agent": "tahweel-pwa"})
+                          with urllib.request.urlopen(req, timeout=180) as rresp:
+                              if out_file:
+                                  with open(out_file, "wb") as out_fh:
+                                      shutil.copyfileobj(rresp, out_fh, length=262144)
+                                  return out_file
+                              data = rresp.read()
+                              return data if raw else (json.loads(data) if data else None)
+
+                      if out_file:
+                          with open(out_file, "wb") as out_fh:
+                              while True:
+                                  chunk = resp.read(262144)
+                                  if not chunk:
+                                      break
+                                  out_fh.write(chunk)
+                          return out_file
+
+                      data = resp.read()
+                      if raw:
+                          return data
+                      return json.loads(data) if data else None
+                  except (http.client.HTTPException, OSError, TimeoutError) as err:
                       last_err = err
-                      if err.code in (408, 429, 500, 502, 503, 504) and attempt < 3:
+                      reset_conn()
+                      if attempt < 3:
                           time.sleep(2 * (attempt + 1))
                           continue
                       raise
                   except Exception as err:
                       last_err = err
-                      if attempt < 3:
+                      if attempt < 3 and "HTTP 4" not in str(err):
+                          reset_conn()
                           time.sleep(2 * (attempt + 1))
                           continue
                       raise
@@ -168,6 +233,28 @@ jobs:
 
           def encode_repo_path(p):
               return "/".join(urllib.parse.quote(seg, safe="") for seg in p.split("/"))
+
+          def hardlink_or_copy(src, dst):
+              try:
+                  if os.path.exists(dst):
+                      os.remove(dst)
+                  os.link(src, dst)
+              except OSError:
+                  shutil.copy2(src, dst)
+
+          def sniff_mime(path):
+              with open(path, "rb") as fh:
+                  head = fh.read(16)
+              if head.startswith(b"%PDF-"):
+                  return "application/pdf", ".pdf"
+              if head.startswith(b"\x89PNG\r\n\x1a\n"):
+                  return "image/png", ".png"
+              if head.startswith(b"\xff\xd8\xff"):
+                  return "image/jpeg", ".jpg"
+              stripped = head.lstrip().lower()
+              if stripped.startswith(b"<!doctype html") or stripped.startswith(b"<html"):
+                  return "text/html", ""
+              return "application/octet-stream", ""
 
           def resolve_download_url(url):
               url = url.strip()
@@ -211,8 +298,8 @@ jobs:
               if "\n" in raw_url or not re.match(r"^https?://", raw_url):
                   raise ValueError(f"رابط غير صالح: {raw_url}")
               dl_url = resolve_download_url(raw_url)
-              tmp_file = "/tmp/downloaded_file"
-              hdr_file = "/tmp/dl_headers.txt"
+              tmp_file = os.path.join(work_dir, ".dl_tmp")
+              hdr_file = os.path.join(work_dir, ".dl_headers.txt")
               for p in (tmp_file, hdr_file):
                   if os.path.exists(p):
                       os.remove(p)
@@ -220,6 +307,8 @@ jobs:
               subprocess.run(
                   [
                       "curl", "-fsSL", "--retry", "3", "--retry-delay", "2",
+                      "--connect-timeout", "15", "--max-time", "600",
+                      "--compressed",
                       "-A", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
                       "-D", hdr_file,
                       "-o", tmp_file,
@@ -230,15 +319,9 @@ jobs:
               if not os.path.exists(tmp_file) or os.path.getsize(tmp_file) == 0:
                   raise RuntimeError("الملف الذي نُزّل فارغ.")
 
-              mime = subprocess.check_output(["file", "-b", "--mime-type", tmp_file], text=True).strip()
-              ext_map = {
-                  "application/pdf": ".pdf",
-                  "image/png": ".png",
-                  "image/jpeg": ".jpg",
-              }
+              mime, detected_ext = sniff_mime(tmp_file)
               if mime in ("text/html", "application/xhtml+xml"):
                   raise RuntimeError("الرابط أعاد صفحة ويب وليس ملفًا مباشرًا.")
-              detected_ext = ext_map.get(mime, "")
 
               name = ""
               try:
@@ -272,7 +355,7 @@ jobs:
                   raise RuntimeError(f"نوع الملف غير مدعوم ({mime}).")
 
               dst = os.path.join(work_dir, name)
-              shutil.move(tmp_file, dst)
+              os.replace(tmp_file, dst)
               if os.path.exists(hdr_file):
                   os.remove(hdr_file)
               return name
@@ -287,27 +370,66 @@ jobs:
               dst = os.path.join(work_dir, safe_name)
 
               if chunks > 0:
+                  part_dir = os.path.join(work_dir, ".chunks")
+                  os.makedirs(part_dir, exist_ok=True)
                   part_paths = [f"{dir_path}/part-{i:03d}" for i in range(chunks)]
                   for p in part_paths:
                       record_temp_delete(p)
 
-                  def fetch_part(p):
-                      return gh_api("GET", f"/contents/{encode_repo_path(p)}?ref={encoded_ref}", accept="application/vnd.github.raw+json", raw=True)
+                  def fetch_part(idx_and_path):
+                      i, p = idx_and_path
+                      local_part = os.path.join(part_dir, f"part-{i:03d}.bin")
+                      gh_api(
+                          "GET",
+                          f"/contents/{encode_repo_path(p)}?ref={encoded_ref}",
+                          accept="application/vnd.github.raw+json",
+                          out_file=local_part,
+                      )
+                      return local_part
 
-                  with ThreadPoolExecutor(max_workers=8) as pool:
-                      blobs = list(pool.map(fetch_part, part_paths))
+                  with ThreadPoolExecutor(max_workers=min(8, chunks)) as pool:
+                      local_parts = list(pool.map(fetch_part, enumerate(part_paths)))
 
                   with open(dst, "wb") as out_fh:
-                      for b in blobs:
-                          out_fh.write(b)
+                      for lp in local_parts:
+                          with open(lp, "rb") as in_fh:
+                              shutil.copyfileobj(in_fh, out_fh, length=1048576)
+                          os.remove(lp)
+                  shutil.rmtree(part_dir, ignore_errors=True)
               else:
                   full_path = f"{dir_path}/{file_name}"
                   record_temp_delete(full_path)
-                  raw_bytes = gh_api("GET", f"/contents/{encode_repo_path(full_path)}?ref={encoded_ref}", accept="application/vnd.github.raw+json", raw=True)
-                  with open(dst, "wb") as out_fh:
-                      out_fh.write(raw_bytes)
+                  gh_api(
+                      "GET",
+                      f"/contents/{encode_repo_path(full_path)}?ref={encoded_ref}",
+                      accept="application/vnd.github.raw+json",
+                      out_file=dst,
+                  )
 
               return safe_name
+
+          def prepare_item(idx, item):
+              item_work_dir = f"work_item_{idx}"
+              shutil.rmtree(item_work_dir, ignore_errors=True)
+              os.makedirs(item_work_dir, exist_ok=True)
+              kind = item.get("kind", "repo")
+              if kind == "url":
+                  local_name = download_from_url(item["url"], item_work_dir)
+              else:
+                  local_name = download_from_repo(
+                      item["dir"],
+                      item["name"],
+                      int(item.get("chunks") or 0),
+                      item_work_dir,
+                  )
+              return item_work_dir, local_name
+
+          def upload_git_blob(file_path_local, target_repo_path):
+              with open(file_path_local, "rb") as fh:
+                  b64 = base64.b64encode(fh.read())
+              payload_bytes = b'{"encoding":"base64","content":"' + b64 + b'"}'
+              res = gh_api("POST", "/git/blobs", raw_body=payload_bytes)
+              return {"path": target_repo_path, "mode": "100644", "type": "blob", "sha": res["sha"]}
 
           # 1. Load batch manifest or construct single-item batch
           batch_title = ""
@@ -342,7 +464,7 @@ jobs:
               print("قائمة الملفات في الدفعة فارغة.", file=sys.stderr)
               sys.exit(1)
 
-          # Prepare Google Drive OAuth token file once for the sequential run
+          # Prepare Google Drive OAuth token file once for the run
           with open("google-token.json", "w", encoding="utf-8") as fh:
               fh.write(tahweel_token)
           os.chmod("google-token.json", 0o600)
@@ -352,94 +474,84 @@ jobs:
           release_created = False
           used_release_names = set()
           used_work_all_names = set()
+          git_blob_entries = []
           succeeded_names = []
           failed_entries = []
+          publish_errors = []
+          name_lock = threading.Lock()
 
-          def publish_item_assets(item_idx, item_display_name, item_work_dir, out_files):
+          def publish_item_background(item_idx, item_display_name, staged_pairs, blob_pairs):
+              """Runs sequentially on a single FIFO worker while item_idx+1 converts."""
               global release_created, batch_title
               stage_dir = f"/tmp/release_stage_{item_idx}"
-              shutil.rmtree(stage_dir, ignore_errors=True)
-              os.makedirs(stage_dir, exist_ok=True)
+              try:
+                  asset_args = [f"{dst}#{orig}" for dst, orig in staged_pairs]
 
-              asset_args = []
-              for sub_idx, orig_name in enumerate(out_files, start=1):
-                  stem, ext = os.path.splitext(orig_name)
-                  ascii_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-")
-                  if not ascii_stem:
-                      ascii_stem = f"part{item_idx:02d}-{job_id}"
-                  elif len(items) > 1:
-                      ascii_stem = f"p{item_idx:02d}-{ascii_stem}"
-                  safe_ext = re.sub(r"[^A-Za-z0-9.]+", "", ext) or ".bin"
-                  candidate = f"{ascii_stem}{safe_ext}"
-                  counter = 2
-                  while candidate.lower() in used_release_names:
-                      candidate = f"{ascii_stem}-{counter}{safe_ext}"
-                      counter += 1
-                  used_release_names.add(candidate.lower())
+                  if not batch_title:
+                      first_stem = os.path.splitext(item_display_name)[0].strip() or f"تحويل {job_id}"
+                      if len(items) > 1:
+                          batch_title = f"{first_stem} (+ {len(items) - 1} ملفات)"
+                      else:
+                          batch_title = first_stem
 
-                  dst = os.path.join(stage_dir, candidate)
-                  shutil.copy2(os.path.join(item_work_dir, orig_name), dst)
-                  asset_args.append(f"{dst}#{orig_name}")
+                  notes_lines = [
+                      f"دفعة تحويل على التوالي ({len(items)} ملفات)" if len(items) > 1 else f"نواتج تحويل الملف: **{item_display_name}**",
+                      f"- معرّف العملية: `{job_id}`",
+                      f"- الصيغ المطلوبة: `{formats}`",
+                  ]
+                  if run_url:
+                      notes_lines.append(f"- سجل التشغيل: {run_url}")
+                  notes = "\n".join(notes_lines)
 
-              if not batch_title:
-                  first_stem = os.path.splitext(item_display_name)[0].strip() or f"تحويل {job_id}"
-                  if len(items) > 1:
-                      batch_title = f"{first_stem} (+ {len(items) - 1} ملفات)"
-                  else:
-                      batch_title = first_stem
+                  for attempt in range(3):
+                      if not release_created:
+                          cmd = ["gh", "release", "create", tag, *asset_args, "-R", repo, "--target", branch, "--title", batch_title, "--notes", notes]
+                      else:
+                          cmd = ["gh", "release", "upload", tag, *asset_args, "-R", repo, "--clobber"]
+                      proc = subprocess.run(cmd, capture_output=True, text=True)
+                      if proc.returncode == 0:
+                          release_created = True
+                          print(f"رُفعت نواتج الجزء {item_idx} إلى Release ({tag}):", ", ".join(o for _, o in staged_pairs))
+                          break
+                      stderr = (proc.stderr or "").strip()
+                      if not release_created and "already exists" in stderr.lower():
+                          release_created = True
+                          continue
+                      if attempt < 2:
+                          time.sleep(2 * (attempt + 1))
+                          continue
+                      raise RuntimeError(f"فشل رفع مرفقات Release ({tag}): {stderr}")
 
-              notes_lines = [
-                  f"دفعة تحويل على التوالي ({len(items)} ملفات)" if len(items) > 1 else f"نواتج تحويل الملف: **{item_display_name}**",
-                  f"- معرّف العملية: `{job_id}`",
-                  f"- الصيغ المطلوبة: `{formats}`",
-              ]
-              if run_url:
-                  notes_lines.append(f"- سجل التشغيل: {run_url}")
-              notes = "\n".join(notes_lines)
+                  # Upload Git blobs in parallel while next OCR item runs
+                  with ThreadPoolExecutor(max_workers=min(4, max(1, len(blob_pairs)))) as bpool:
+                      uploaded = list(bpool.map(lambda bp: upload_git_blob(bp[0], bp[1]), blob_pairs))
+                  with name_lock:
+                      git_blob_entries.extend(uploaded)
+              except Exception as exc:
+                  publish_errors.append((item_display_name, str(exc)))
+                  print(f"خطأ في رفع الجزء {item_idx}: {exc}", file=sys.stderr)
+              finally:
+                  shutil.rmtree(stage_dir, ignore_errors=True)
 
-              for attempt in range(3):
-                  if not release_created:
-                      cmd = ["gh", "release", "create", tag, *asset_args, "-R", repo, "--target", branch, "--title", batch_title, "--notes", notes]
-                  else:
-                      cmd = ["gh", "release", "upload", tag, *asset_args, "-R", repo, "--clobber"]
-                  proc = subprocess.run(cmd, capture_output=True, text=True)
-                  if proc.returncode == 0:
-                      release_created = True
-                      print(f"رُفعت نواتج الجزء {item_idx} إلى Release ({tag}):", ", ".join(out_files))
-                      break
-                  stderr = (proc.stderr or "").strip()
-                  if not release_created and "already exists" in stderr.lower():
-                      release_created = True
-                      continue
-                  if attempt < 2:
-                      time.sleep(2 * (attempt + 1))
-                      continue
-                  raise RuntimeError(f"فشل رفع مرفقات Release ({tag}): {stderr}")
-
-              shutil.rmtree(stage_dir, ignore_errors=True)
+          # 3-stage pipeline: Prefetch(i+1) || Convert(i) || Publish(i-1)
+          total = len(items)
+          prefetch_pool = ThreadPoolExecutor(max_workers=1)
+          publish_pool = ThreadPoolExecutor(max_workers=1)
+          publish_futures = []
+          next_future = prefetch_pool.submit(prepare_item, 1, items[0])
 
           try:
-              total = len(items)
               for idx, item in enumerate(items, start=1):
-                  item_work_dir = f"work_item_{idx}"
-                  shutil.rmtree(item_work_dir, ignore_errors=True)
-                  os.makedirs(item_work_dir, exist_ok=True)
-                  kind = item.get("kind", "repo")
                   label = item.get("name") or item.get("url") or f"file-{idx}"
                   print(f"\n=== [{idx}/{total}] بدء تحويل: {label} ===")
+                  cur_future = next_future
+                  next_future = prefetch_pool.submit(prepare_item, idx + 1, items[idx]) if idx < total else None
 
+                  item_work_dir = f"work_item_{idx}"
                   try:
-                      if kind == "url":
-                          local_name = download_from_url(item["url"], item_work_dir)
-                      else:
-                          local_name = download_from_repo(
-                              item["dir"],
-                              item["name"],
-                              int(item.get("chunks") or 0),
-                              item_work_dir,
-                          )
-
+                      item_work_dir, local_name = cur_future.result()
                       input_file_path = os.path.join(item_work_dir, local_name)
+
                       subprocess.run(
                           [
                               "./tahweel",
@@ -460,27 +572,63 @@ jobs:
                       if not out_files:
                           raise RuntimeError("لم تُنتج الأداة أي ملفات مخرجات لهذا الملف.")
 
-                      # Immediately attach outputs to the single batch Release
-                      publish_item_assets(idx, local_name, item_work_dir, out_files)
+                      # Stage with zero-copy hard links so item_work_dir can be deleted immediately
+                      stage_dir = f"/tmp/release_stage_{idx}"
+                      shutil.rmtree(stage_dir, ignore_errors=True)
+                      os.makedirs(stage_dir, exist_ok=True)
 
-                      # Copy into work_all/ for in-app outputs/ commit
-                      for f in out_files:
-                          target_name = f
+                      staged_pairs = []
+                      blob_pairs = []
+                      for orig_name in out_files:
+                          src_out = os.path.join(item_work_dir, orig_name)
+                          stem, ext = os.path.splitext(orig_name)
+                          ascii_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-")
+                          if not ascii_stem:
+                              ascii_stem = f"part{idx:02d}-{job_id}"
+                          elif total > 1:
+                              ascii_stem = f"p{idx:02d}-{ascii_stem}"
+                          safe_ext = re.sub(r"[^A-Za-z0-9.]+", "", ext) or ".bin"
+                          candidate = f"{ascii_stem}{safe_ext}"
+                          counter = 2
+                          while candidate.lower() in used_release_names:
+                              candidate = f"{ascii_stem}-{counter}{safe_ext}"
+                              counter += 1
+                          used_release_names.add(candidate.lower())
+
+                          rel_dst = os.path.join(stage_dir, candidate)
+                          hardlink_or_copy(src_out, rel_dst)
+                          staged_pairs.append((rel_dst, orig_name))
+
+                          target_name = orig_name
                           if target_name in used_work_all_names:
-                              stem, ext = os.path.splitext(f)
                               target_name = f"{stem}_{idx}{ext}"
                           used_work_all_names.add(target_name)
-                          shutil.copy2(os.path.join(item_work_dir, f), os.path.join("work_all", target_name))
+                          all_dst = os.path.join("work_all", target_name)
+                          hardlink_or_copy(src_out, all_dst)
+                          blob_pairs.append((all_dst, f"outputs/{job_id}/{target_name}"))
 
                       succeeded_names.append(local_name)
+                      publish_futures.append(
+                          publish_pool.submit(publish_item_background, idx, local_name, staged_pairs, blob_pairs)
+                      )
                   except Exception as exc:
                       print(f"تعذّر تحويل [{idx}/{total}] ({label}): {exc}", file=sys.stderr)
                       failed_entries.append((label, str(exc)))
                   finally:
                       shutil.rmtree(item_work_dir, ignore_errors=True)
+
+              # Wait for all background Release + Git blob uploads
+              for fut in publish_futures:
+                  fut.result()
           finally:
+              prefetch_pool.shutdown(wait=True)
+              publish_pool.shutdown(wait=True)
               if os.path.exists("google-token.json"):
                   os.remove("google-token.json")
+
+          if publish_errors:
+              for lbl, err in publish_errors:
+                  failed_entries.append((lbl, f"upload: {err}"))
 
           # Update release notes with final batch summary if multiple items
           if release_created and len(items) > 1:
@@ -504,77 +652,34 @@ jobs:
                   check=False,
               )
 
-          if not succeeded_names:
+          if not succeeded_names or not git_blob_entries:
               print("فشل تحويل جميع ملفات الدفعة.", file=sys.stderr)
               sys.exit(1)
-          PY
 
-      - name: رفع المخرجات إلى مجلد outputs عبر Git Data API (commit واحد)
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import base64, json, os, sys, time, urllib.error, urllib.parse, urllib.request
-          from concurrent.futures import ThreadPoolExecutor
-
-          repo = os.environ["GITHUB_REPOSITORY"]
-          branch = os.environ["GITHUB_REF_NAME"]
-          job_id = os.environ["JOB_ID"]
-          token = os.environ["GH_TOKEN"]
-          api = "https://api.github.com/repos/" + repo
-
-          def request(method, path, payload=None):
-              data = json.dumps(payload).encode("utf-8") if payload is not None else None
-              req = urllib.request.Request(
-                  api + path,
-                  data=data,
-                  method=method,
-                  headers={
-                      "Authorization": "Bearer " + token,
-                      "Accept": "application/vnd.github+json",
-                      "X-GitHub-Api-Version": "2022-11-28",
-                      "Content-Type": "application/json",
-                      "User-Agent": "tahweel-pwa",
-                  },
-              )
-              with urllib.request.urlopen(req, timeout=180) as resp:
-                  body = resp.read()
-                  return json.loads(body) if body else None
-
-          files = sorted(
-              f for f in os.listdir("work_all")
-              if os.path.isfile(os.path.join("work_all", f))
-          )
-          if not files:
-              print("لم تنتج الأداة أي ملفات في work_all/.", file=sys.stderr)
-              sys.exit(1)
-
-          def upload_blob(name):
-              with open(os.path.join("work_all", name), "rb") as fh:
-                  content = base64.b64encode(fh.read()).decode("ascii")
-              sha = request("POST", "/git/blobs", {"content": content, "encoding": "base64"})["sha"]
-              print("رفع:", name)
-              return {"path": "outputs/" + job_id + "/" + name, "mode": "100644", "type": "blob", "sha": sha}
-
-          with ThreadPoolExecutor(max_workers=4) as pool:
-              entries = list(pool.map(upload_blob, files))
-
+          # SINGLE COMBINED COMMIT: add outputs/<job_id>/* AND delete tmp/* in one atomic tree update
+          delete_entries = [{"path": p, "mode": "100644", "type": "blob", "sha": None} for p in temp_paths_to_delete]
+          entries = git_blob_entries + delete_entries
           ref_path = "/git/ref/heads/" + urllib.parse.quote(branch, safe="/")
           update_path = "/git/refs/heads/" + urllib.parse.quote(branch, safe="/")
-          for attempt in range(4):
-              parent = request("GET", ref_path)["object"]["sha"]
-              base_tree = request("GET", "/git/commits/" + parent)["tree"]["sha"]
-              tree = request("POST", "/git/trees", {"base_tree": base_tree, "tree": entries})["sha"]
-              commit = request("POST", "/git/commits", {
-                  "message": "chore: add outputs for " + job_id,
+          msg = f"chore: add outputs for {job_id}" + (" & cleanup tmp" if delete_entries else "")
+
+          for attempt in range(5):
+              parent = gh_api("GET", ref_path)["object"]["sha"]
+              base_tree = gh_api("GET", f"/git/commits/{parent}")["tree"]["sha"]
+              tree = gh_api("POST", "/git/trees", {"base_tree": base_tree, "tree": entries})["sha"]
+              commit = gh_api("POST", "/git/commits", {
+                  "message": msg,
                   "tree": tree,
                   "parents": [parent],
               })["sha"]
               try:
-                  request("PATCH", update_path, {"sha": commit, "force": False})
-                  print("تم رفع المخرجات في commit واحد:", commit)
+                  gh_api("PATCH", update_path, {"sha": commit, "force": False})
+                  print("تم رفع المخرجات وحذف الملفات المؤقتة في commit واحد:", commit)
+                  if os.path.exists("/tmp/temp_files_to_delete.tsv"):
+                      os.remove("/tmp/temp_files_to_delete.tsv")
                   break
-              except urllib.error.HTTPError as err:
-                  if err.code in (409, 422) and attempt < 3:
+              except Exception as err:
+                  if ("409" in str(err) or "422" in str(err)) and attempt < 4:
                       time.sleep(1 + attempt)
                       continue
                   raise
@@ -582,12 +687,11 @@ jobs:
               sys.exit(1)
           PY
 
-      - name: حذف الملفات المؤقتة من المستودع (commit واحد)
-        if: always()
+      - name: حذف احتياطي للملفات المؤقتة عند فشل التشغيل
+        if: failure() || cancelled()
         run: |
           set -euo pipefail
           if [ ! -s /tmp/temp_files_to_delete.tsv ]; then
-            echo "لا توجد ملفات مؤقتة للحذف."
             exit 0
           fi
 
@@ -623,7 +727,6 @@ jobs:
                   parts = line.rstrip("\n").split("\t")
                   if len(parts) >= 3 and parts[2]:
                       paths.append(parts[2])
-
           if not paths:
               sys.exit(0)
 
@@ -642,15 +745,13 @@ jobs:
               })["sha"]
               try:
                   request("PATCH", update_path, {"sha": commit, "force": False})
-                  print("تم حذف الملفات المؤقتة في commit واحد:", commit)
+                  print("تم حذف الملفات المؤقتة:", commit)
                   break
               except urllib.error.HTTPError as err:
                   if err.code in (409, 422) and attempt < 3:
                       time.sleep(1 + attempt)
                       continue
                   raise
-          else:
-              sys.exit(1)
           PY
 
           rm -f /tmp/temp_files_to_delete.tsv

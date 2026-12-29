@@ -92,6 +92,7 @@
     }
 
     .card {
+      contain: layout style;
       background: linear-gradient(180deg, rgba(27, 42, 72, .72), rgba(22, 34, 60, .92));
       border: 1px solid var(--line);
       border-radius: var(--radius);
@@ -360,6 +361,8 @@
     .mode-tab:disabled { opacity: .55; cursor: not-allowed; }
 
     .url-note {
+      content-visibility: auto;
+      contain-intrinsic-size: 0 160px;
       margin-top: 10px;
       padding: 12px 14px;
       border-radius: 12px;
@@ -496,6 +499,7 @@
     }
 
     .spinner {
+      will-change: transform;
       width: 16px;
       height: 16px;
       border: 2px solid rgba(6, 32, 51, .3);
@@ -656,6 +660,8 @@
     /* ---------- النتائج ---------- */
 
     .results {
+      content-visibility: auto;
+      contain-intrinsic-size: 0 180px;
       margin-top: 18px;
       padding-top: 16px;
       border-top: 1px solid var(--line);
@@ -895,19 +901,21 @@
       const LS_REPO = "tahweel.repo";
       const LS_TOKEN = "tahweel.token";
       const LS_ACTIVE_JOB = "tahweel.activeJob";
+      const LS_BRANCH_PREFIX = "tahweel.branch.";
       const POLL_MS = 5000;
       const MAX_POLL_MS = 30000;
       const MAX_WAIT_MS = 360 * 60 * 1000;
       const DEFAULT_TIMEOUT_MS = 25000;
       const TRANSFER_TIMEOUT_MS = 120000;
-      const CHUNK_SIZE = 20 * 1024 * 1024;
+      const CHUNK_SIZE = 8 * 1024 * 1024;
       const MAX_FILE_BYTES = 200 * 1024 * 1024;
       const ALLOWED_FILE = /\.(pdf|png|jpe?g)$/i;
       const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504]);
-      const UPLOAD_CONCURRENCY = 3;
+      const UPLOAD_CONCURRENCY = 4;
       const FAST_POLL_MS = 2000;
       const FAST_POLL_WINDOW_MS = 2 * 60 * 1000;
       const OUTPUTS_POLL_EVERY = 5;
+      const textEncoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
 
       const els = {
         settings: $("#settings"),
@@ -954,6 +962,9 @@
       let wakeResolve = null;
       let mode = "file";
       let selectedFiles = [];
+      const stepItems = Array.from(els.steps.children);
+      let lastStatusText = "";
+      let lastStatusClass = "";
 
       const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -1121,6 +1132,7 @@
           els.fileMeta.textContent = "الحجم الإجمالي: " + formatSize(totalBytes) + " — اضغط لإضافة ملفات أخرى";
           els.selectedFilesList.hidden = false;
 
+          const frag = document.createDocumentFragment();
           const head = document.createElement("div");
           head.className = "file-list-head";
           const countSpan = document.createElement("span");
@@ -1137,7 +1149,7 @@
             renderSelectedFiles();
           });
           head.append(countSpan, clearBtn);
-          els.selectedFilesList.append(head);
+          frag.append(head);
 
           selectedFiles.forEach((f, idx) => {
             const row = document.createElement("div");
@@ -1162,8 +1174,9 @@
               renderSelectedFiles();
             });
             row.append(meta, rm);
-            els.selectedFilesList.append(row);
+            frag.append(row);
           });
+          els.selectedFilesList.append(frag);
         }
 
         const largeFiles = selectedFiles.filter((f) => f.size > CHUNK_SIZE);
@@ -1178,28 +1191,36 @@
       }
 
       function setStatus(text, kind) {
-        els.statusText.textContent = text;
-        els.statusText.className = "status-text" + (kind ? " " + kind : "");
+        const cls = "status-text" + (kind ? " " + kind : "");
+        if (text !== lastStatusText) {
+          els.statusText.textContent = text;
+          lastStatusText = text;
+        }
+        if (cls !== lastStatusClass) {
+          els.statusText.className = cls;
+          lastStatusClass = cls;
+        }
       }
 
       function setStep(n) {
-        [...els.steps.children].forEach((li, i) => {
+        for (let i = 0; i < stepItems.length; i++) {
+          const li = stepItems[i];
           li.classList.toggle("done", i + 1 < n);
           li.classList.toggle("active", i + 1 === n);
-        });
+        }
       }
 
       function completeSteps() {
-        [...els.steps.children].forEach((li) => {
-          li.classList.remove("active");
-          li.classList.add("done");
-        });
+        for (let i = 0; i < stepItems.length; i++) {
+          stepItems[i].classList.remove("active");
+          stepItems[i].classList.add("done");
+        }
       }
 
       function resetSteps() {
-        [...els.steps.children].forEach((li) => {
-          li.classList.remove("active", "done");
-        });
+        for (let i = 0; i < stepItems.length; i++) {
+          stepItems[i].classList.remove("active", "done");
+        }
       }
 
       function setBusy(value) {
@@ -1274,6 +1295,23 @@
           reader.onerror = () => reject(reader.error || new Error("تعذّرت قراءة الملف."));
           reader.readAsDataURL(blob);
         });
+      }
+
+      function utf8ToBase64(text) {
+        if (textEncoder) {
+          const bytes = textEncoder.encode(text);
+          let binary = "";
+          const step = 0x8000;
+          for (let i = 0; i < bytes.length; i += step) {
+            binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+          }
+          return btoa(binary);
+        }
+        return btoa(unescape(encodeURIComponent(text)));
+      }
+
+      function encodeRepoPath(p) {
+        return p.split("/").map(encodeURIComponent).join("/");
       }
 
       async function fetchWithTimeout(url, options, timeoutMs) {
@@ -1390,6 +1428,7 @@
           saveSettings(false);
           const repoInfo = await github("/repos/" + repo, { token: token, retries: 1 });
           const branch = repoInfo.default_branch || "main";
+          storageSet(LS_BRANCH_PREFIX + repo, branch);
           let workflowNote = "";
           try {
             await github("/repos/" + repo + "/actions/workflows/convert.yml", { token: token, retries: 1 });
@@ -1431,6 +1470,7 @@
           els.jobReleaseLink.hidden = true;
         }
 
+        const frag = document.createDocumentFragment();
         items.forEach((item) => {
           const row = document.createElement("div");
           row.className = "result-row";
@@ -1460,8 +1500,9 @@
           btn.addEventListener("click", () => downloadOutput(item, btn, repo, branch));
 
           row.append(info, btn);
-          els.resultsList.append(row);
+          frag.append(row);
         });
+        els.resultsList.append(frag);
 
         els.results.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
@@ -1554,7 +1595,7 @@
           document.body.appendChild(link);
           link.click();
           link.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 60000);
+          setTimeout(() => URL.revokeObjectURL(url), 10000);
         } catch (err) {
           setStatus("تعذّر التنزيل: " + describeError(err), "error");
         } finally {
@@ -1572,7 +1613,7 @@
         const startedAt = job.startedAt || Date.now();
         const extensions = formats.split(",").map((f) => "." + f.trim().toLowerCase());
         const outputsApiPath = "/repos/" + repo + "/contents/outputs/" + encodeURIComponent(jobId) + "?ref=" + encodeURIComponent(branch);
-        const runsApiPath = "/repos/" + repo + "/actions/workflows/convert.yml/runs?event=workflow_dispatch&per_page=20";
+        const runsApiPath = "/repos/" + repo + "/actions/workflows/convert.yml/runs?event=workflow_dispatch&per_page=10";
 
         let run = job.runId ? { id: job.runId, status: "in_progress" } : null;
         let outputsSeenAt = 0;
@@ -1686,7 +1727,8 @@
             }
           }
 
-          if (consecutiveErrors === 0) {
+          const isVisible = typeof document === "undefined" || document.visibilityState === "visible";
+          if (consecutiveErrors === 0 && isVisible) {
             const stateHint = run && run.status === "queued"
               ? "في قائمة الانتظار..."
               : run && run.status === "in_progress"
@@ -1696,7 +1738,9 @@
             setStatus(namePrefix + stateHint + " (" + formatLiveElapsed(Date.now() - startedAt) + ")");
           }
 
-          const woke = await waitOrWake(1000);
+          const remainingPollMs = Math.max(500, pollInterval - (Date.now() - lastPollAt));
+          const sleepMs = isVisible ? Math.min(1000, remainingPollMs) : remainingPollMs;
+          const woke = await waitOrWake(sleepMs);
           if (woke) lastPollAt = 0;
         }
       }
@@ -1737,23 +1781,60 @@
         }
       }
 
-      async function commitChanges(repo, branch, message, adds, removes) {
-        const encodedBranch = branch.split("/").map(encodeURIComponent).join("/");
+      async function resolveBlobBase64(item) {
+        if (typeof item.base64 === "string") return item.base64;
+        const blob = item.blob || item.file.slice(item.start, item.end);
+        return blobToBase64(blob);
+      }
 
-        const uploaded = await mapLimit(adds || [], UPLOAD_CONCURRENCY, async (file) => {
+      async function putSingleFile(repo, branch, message, item) {
+        const b64 = await resolveBlobBase64(item);
+        const body = '{"message":' + JSON.stringify(message) + ',"branch":' + JSON.stringify(branch) + ',"content":"' + b64 + '"}';
+        const res = await github("/repos/" + repo + "/contents/" + encodeRepoPath(item.path), {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          timeoutMs: TRANSFER_TIMEOUT_MS,
+          retries: 2,
+          body: body,
+        });
+        return res && res.commit ? res.commit.sha : null;
+      }
+
+      async function commitChanges(repo, branch, message, adds, removes, opts) {
+        const addList = adds || [];
+        const removeList = removes || [];
+        const onUploaded = opts && opts.onUploaded;
+        const onProgress = opts && opts.onProgress;
+
+        if (addList.length === 1 && removeList.length === 0) {
+          const sha = await putSingleFile(repo, branch, message, addList[0]);
+          if (onUploaded) onUploaded(addList[0].path);
+          if (onProgress) onProgress(1, 1);
+          return sha;
+        }
+
+        const encodedBranch = encodeRepoPath(branch);
+        let doneCount = 0;
+
+        const uploaded = await mapLimit(addList, UPLOAD_CONCURRENCY, async (item) => {
+          if (cancelled) throw new Error("تم إيقاف العملية يدويًا.");
+          const b64 = await resolveBlobBase64(item);
           const res = await github("/repos/" + repo + "/git/blobs", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             timeoutMs: TRANSFER_TIMEOUT_MS,
             retries: 2,
-            body: JSON.stringify({ content: file.base64, encoding: "base64" }),
+            body: '{"encoding":"base64","content":"' + b64 + '"}',
           });
-          return { path: file.path, sha: res.sha };
+          if (onUploaded) onUploaded(item.path);
+          doneCount++;
+          if (onProgress) onProgress(doneCount, addList.length);
+          return { path: item.path, sha: res.sha };
         });
 
         const entries = uploaded
           .map((blob) => ({ path: blob.path, mode: "100644", type: "blob", sha: blob.sha }))
-          .concat((removes || []).map((path) => ({ path: path, mode: "100644", type: "blob", sha: null })));
+          .concat(removeList.map((path) => ({ path: path, mode: "100644", type: "blob", sha: null })));
 
         for (let attempt = 0; attempt < 4; attempt++) {
           const ref = await github("/repos/" + repo + "/git/ref/heads/" + encodedBranch, { retries: 1 });
@@ -1861,9 +1942,13 @@
 
         try {
           setStep(1);
-          setStatus("جارٍ التحقق من المستودع...");
-          const repoInfo = await github("/repos/" + repo);
-          const branch = repoInfo.default_branch || "main";
+          let branch = storageGet(LS_BRANCH_PREFIX + repo);
+          if (!branch) {
+            setStatus("جارٍ التحقق من المستودع...");
+            const repoInfo = await github("/repos/" + repo);
+            branch = repoInfo.default_branch || "main";
+            storageSet(LS_BRANCH_PREFIX + repo, branch);
+          }
           uploadBranch = branch;
           const jobId = Date.now() + "-" + Math.random().toString(36).slice(2, 8);
 
@@ -1889,18 +1974,18 @@
                 displayLabel = "رابط مباشر";
               }
             } else {
-              setStatus("تجهيز دفعة من " + urls.length + " روابط للتحويل على التوالي...");
+              setStatus("إرسال دفعة من " + urls.length + " روابط للتحويل على التوالي...");
               const manifest = {
                 batch_title: customBatchTitle,
                 items: urls.map((u) => ({ kind: "url", url: u })),
               };
               const manifestPath = "tmp/" + jobId + "/batch.json";
-              const manifestBlob = new Blob([JSON.stringify(manifest, null, 2)], { type: "application/json" });
-              const manifestBase64 = await blobToBase64(manifestBlob);
+              const manifestBase64 = utf8ToBase64(JSON.stringify(manifest));
               await commitChanges(repo, branch, "chore: upload url batch " + jobId, [
                 { path: manifestPath, base64: manifestBase64 },
-              ], []);
-              uploadedTemps.push(manifestPath);
+              ], [], {
+                onUploaded: (p) => uploadedTemps.push(p),
+              });
               dispatchInputs = {
                 job_id: jobId,
                 file_path: manifestPath,
@@ -1922,23 +2007,20 @@
 
               if (file.size > CHUNK_SIZE) {
                 const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
-                let uploadedChunks = 0;
-                const chunkPayloads = await mapLimit(
-                  Array.from({ length: totalChunks }, (_, i) => i),
-                  UPLOAD_CONCURRENCY,
-                  async (i) => {
-                    if (cancelled) throw new Error("تم إيقاف العملية يدويًا.");
-                    const partName = "part-" + String(i).padStart(3, "0");
-                    const chunk = file.slice(i * CHUNK_SIZE, Math.min((i + 1) * CHUNK_SIZE, file.size));
-                    const base64Chunk = await blobToBase64(chunk);
-                    uploadedChunks++;
-                    const percent = Math.round((uploadedChunks / totalChunks) * 100);
-                    setStatus("جارٍ رفع الأجزاء (" + uploadedChunks + " من " + totalChunks + "، " + percent + "%) — لا تغلق التطبيق حتى يكتمل الرفع...");
-                    return { path: "tmp/" + jobId + "/" + partName, base64: base64Chunk };
-                  }
-                );
-                await commitChanges(repo, branch, "chore: upload temp chunks " + jobId, chunkPayloads, []);
-                uploadedTemps.push(...chunkPayloads.map((payload) => payload.path));
+                const chunkDescriptors = Array.from({ length: totalChunks }, (_, i) => ({
+                  path: "tmp/" + jobId + "/part-" + String(i).padStart(3, "0"),
+                  file: file,
+                  start: i * CHUNK_SIZE,
+                  end: Math.min((i + 1) * CHUNK_SIZE, file.size),
+                }));
+                setStatus("جارٍ رفع الأجزاء (0 من " + totalChunks + "، 0%) — لا تغلق التطبيق حتى يكتمل الرفع...");
+                await commitChanges(repo, branch, "chore: upload temp chunks " + jobId, chunkDescriptors, [], {
+                  onUploaded: (p) => uploadedTemps.push(p),
+                  onProgress: (done, total) => {
+                    const percent = Math.round((done / total) * 100);
+                    setStatus("جارٍ رفع الأجزاء (" + done + " من " + total + "، " + percent + "%) — لا تغلق التطبيق حتى يكتمل الرفع...");
+                  },
+                });
 
                 dispatchInputs = {
                   job_id: jobId,
@@ -1948,13 +2030,12 @@
                   formats: formats,
                 };
               } else {
-                setStatus("قراءة الملف ورفعه مؤقتًا إلى المستودع — لا تغلق التطبيق حتى يكتمل الرفع...");
-                const base64Content = await blobToBase64(file);
-                const tempPath = "tmp/" + jobId + "/" + safeName;
+                setStatus("رفع الملف مؤقتًا إلى المستودع — لا تغلق التطبيق حتى يكتمل الرفع...");
                 await commitChanges(repo, branch, "chore: upload temp file " + jobId, [
-                  { path: tempPath, base64: base64Content },
-                ], []);
-                uploadedTemps.push(tempPath);
+                  { path: filePath, blob: file },
+                ], [], {
+                  onUploaded: (p) => uploadedTemps.push(p),
+                });
 
                 dispatchInputs = {
                   job_id: jobId,
@@ -1966,10 +2047,9 @@
               }
             } else {
               const manifestItems = [];
-              const allPayloads = [];
+              const allDescriptors = [];
 
               for (let idx = 0; idx < selectedFiles.length; idx++) {
-                if (cancelled) throw new Error("تم إيقاف العملية يدويًا.");
                 const file = selectedFiles[idx];
                 const safeName = file.name.replace(/[\\/]+/g, "_").replace(/\.\./g, "_");
                 const fileDir = "tmp/" + jobId + "/f" + idx;
@@ -1977,18 +2057,16 @@
                 if (file.size > CHUNK_SIZE) {
                   const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
                   for (let c = 0; c < totalChunks; c++) {
-                    if (cancelled) throw new Error("تم إيقاف العملية يدويًا.");
-                    setStatus("تجهيز الملف " + (idx + 1) + " من " + selectedFiles.length + " (الجزء " + (c + 1) + "/" + totalChunks + ") — لا تغلق التطبيق...");
-                    const chunk = file.slice(c * CHUNK_SIZE, Math.min((c + 1) * CHUNK_SIZE, file.size));
-                    const base64Chunk = await blobToBase64(chunk);
-                    const partName = "part-" + String(c).padStart(3, "0");
-                    allPayloads.push({ path: fileDir + "/" + partName, base64: base64Chunk });
+                    allDescriptors.push({
+                      path: fileDir + "/part-" + String(c).padStart(3, "0"),
+                      file: file,
+                      start: c * CHUNK_SIZE,
+                      end: Math.min((c + 1) * CHUNK_SIZE, file.size),
+                    });
                   }
                   manifestItems.push({ kind: "repo", name: safeName, dir: fileDir, chunks: totalChunks });
                 } else {
-                  setStatus("تجهيز الملف " + (idx + 1) + " من " + selectedFiles.length + " (" + file.name + ") — لا تغلق التطبيق...");
-                  const base64Content = await blobToBase64(file);
-                  allPayloads.push({ path: fileDir + "/" + safeName, base64: base64Content });
+                  allDescriptors.push({ path: fileDir + "/" + safeName, blob: file });
                   manifestItems.push({ kind: "repo", name: safeName, dir: fileDir, chunks: 0 });
                 }
               }
@@ -1998,13 +2076,17 @@
                 items: manifestItems,
               };
               const manifestPath = "tmp/" + jobId + "/batch.json";
-              const manifestBlob = new Blob([JSON.stringify(manifest, null, 2)], { type: "application/json" });
-              const manifestBase64 = await blobToBase64(manifestBlob);
-              allPayloads.push({ path: manifestPath, base64: manifestBase64 });
+              allDescriptors.push({ path: manifestPath, base64: utf8ToBase64(JSON.stringify(manifest)) });
 
-              setStatus("جارٍ رفع " + selectedFiles.length + " ملفات إلى المستودع — لا تغلق التطبيق حتى يكتمل الرفع...");
-              await commitChanges(repo, branch, "chore: upload batch " + jobId, allPayloads, []);
-              uploadedTemps.push(...allPayloads.map((p) => p.path));
+              const totalParts = allDescriptors.length;
+              setStatus("جارٍ رفع " + selectedFiles.length + " ملفات (" + totalParts + " طلبات) بالتوازي — لا تغلق التطبيق حتى يكتمل الرفع...");
+              await commitChanges(repo, branch, "chore: upload batch " + jobId, allDescriptors, [], {
+                onUploaded: (p) => uploadedTemps.push(p),
+                onProgress: (done, total) => {
+                  const percent = Math.round((done / total) * 100);
+                  setStatus("جارٍ رفع الدفعة (" + done + " من " + total + "، " + percent + "%) — لا تغلق التطبيق حتى يكتمل الرفع...");
+                },
+              });
 
               dispatchInputs = {
                 job_id: jobId,
